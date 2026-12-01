@@ -1,8 +1,11 @@
-"""被控端 GUI：启动/停止服务与隧道、显示并复制 URL/token、查看活动日志。
+"""被控端 GUI：服务控制、URL/token、授权请求处理、活动日志。
 
-需要带 Tkinter 的 Python（例如 python.org 安装包）。核心 CLI 不依赖 Tkinter。
+配对需同时满足：控制端显示 6 位码，被控端 GUI 人工核对并点击允许。
+高风险动作（exec/batch）逐条弹列表，由人工允许或拒绝。
+需要带 Tkinter 的 Python；核心 CLI 不依赖 Tkinter。
 """
 
+import queue
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -17,12 +20,15 @@ class AgentGUI:
         self.initial_token = token
         self.initial_tunnel = bool(tunnel)
         self.runtime = None
+        self.pair_code_var = tk.StringVar()
+        self._ui_queue = queue.Queue()
         self._build()
+        self._schedule_drain()
 
     def _build(self):
         self.root.title("remotectl 被控端")
-        self.root.geometry("760x520")
-        self.root.minsize(680, 440)
+        self.root.geometry("820x720")
+        self.root.minsize(760, 620)
 
         top = ttk.Frame(self.root, padding=10)
         top.pack(fill="x")
@@ -49,8 +55,7 @@ class AgentGUI:
         url_frame.pack(fill="x")
         ttk.Label(url_frame, text="URL:", width=6).pack(side="left")
         self.url_var = tk.StringVar()
-        ttk.Entry(url_frame, textvariable=self.url_var).pack(
-            side="left", fill="x", expand=True)
+        ttk.Entry(url_frame, textvariable=self.url_var).pack(side="left", fill="x", expand=True)
         ttk.Button(url_frame, text="复制 URL",
                    command=lambda: self._copy(self.url_var.get())).pack(side="left", padx=4)
 
@@ -62,15 +67,62 @@ class AgentGUI:
             side="left", fill="x", expand=True)
         ttk.Button(token_frame, text="复制 Token",
                    command=lambda: self._copy(self.token_var.get())).pack(side="left", padx=4)
-        ttk.Button(token_frame, text="一键复制两行",
-                   command=self._copy_both).pack(side="left")
+        ttk.Button(token_frame, text="一键复制两行", command=self._copy_both).pack(side="left")
 
-        log_frame = ttk.Frame(self.root, padding=10)
-        log_frame.pack(fill="both", expand=True)
-        ttk.Label(log_frame, text="活动日志:").pack(anchor="w")
-        inner = ttk.Frame(log_frame)
+        self._build_pair_panel()
+        self._build_approval_panel()
+        self._build_log_panel()
+
+    def _build_pair_panel(self):
+        frame = ttk.LabelFrame(self.root, text="待配对请求（核对控制端显示的 6 位码后授权）",
+                               padding=8)
+        frame.pack(fill="x", padx=10, pady=4)
+        self.pair_tree = ttk.Treeview(
+            frame, columns=("code", "client", "label", "expires"),
+            show="headings", height=3)
+        for column, text, width in (
+            ("code", "配对码", 90), ("client", "控制端", 140),
+            ("label", "名称", 180), ("expires", "剩余秒", 90)):
+            self.pair_tree.heading(column, text=text)
+            self.pair_tree.column(column, width=width, anchor="w")
+        self.pair_tree.pack(fill="x", side="left", expand=True)
+        self.pair_tree.bind("<<TreeviewSelect>>", self._on_pair_select)
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="right", padx=(8, 0))
+        ttk.Label(buttons, text="核对码:").pack(anchor="w")
+        ttk.Entry(buttons, textvariable=self.pair_code_var, width=10).pack()
+        ttk.Button(buttons, text="允许配对", command=lambda: self._decide_pair(True)).pack(
+            fill="x", pady=(4, 0))
+        ttk.Button(buttons, text="拒绝", command=lambda: self._decide_pair(False)).pack(
+            fill="x", pady=(2, 0))
+
+    def _build_approval_panel(self):
+        frame = ttk.LabelFrame(self.root, text="待审批高风险动作（exec / batch）", padding=8)
+        frame.pack(fill="x", padx=10, pady=4)
+        self.approval_tree = ttk.Treeview(
+            frame, columns=("action", "args", "client", "expires"),
+            show="headings", height=3)
+        for column, text, width in (
+            ("action", "动作", 110), ("args", "参数", 330),
+            ("client", "来源", 110), ("expires", "剩余秒", 90)):
+            self.approval_tree.heading(column, text=text)
+            self.approval_tree.column(column, width=width, anchor="w")
+        self.approval_tree.pack(fill="x", side="left", expand=True)
+        buttons = ttk.Frame(frame)
+        buttons.pack(side="right", padx=(8, 0))
+        ttk.Button(buttons, text="允许执行", command=lambda: self._decide_approval(True)).pack(
+            fill="x")
+        ttk.Button(buttons, text="拒绝", command=lambda: self._decide_approval(False)).pack(
+            fill="x", pady=(2, 0))
+
+    def _build_log_panel(self):
+        frame = ttk.Frame(self.root, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="活动日志:").pack(anchor="w")
+        inner = ttk.Frame(frame)
         inner.pack(fill="both", expand=True, pady=(4, 0))
-        self.log = tk.Text(inner, height=14, wrap="word")
+        self.log = tk.Text(inner, height=10, wrap="word")
         scrollbar = ttk.Scrollbar(inner, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scrollbar.set)
         self.log.pack(side="left", fill="both", expand=True)
@@ -86,8 +138,101 @@ class AgentGUI:
         self.log.insert("end", text + "\n")
         self.log.see("end")
 
+    def _schedule_drain(self):
+        self.root.after(100, self._drain_queue)
+
+    def _drain_queue(self):
+        try:
+            while True:
+                callback, args = self._ui_queue.get_nowait()
+                callback(*args)
+        except queue.Empty:
+            pass
+        finally:
+            self._schedule_drain()
+
     def _ui(self, callback, *args):
-        self.root.after(0, lambda: callback(*args))
+        # Tkinter 只允许主线程操作控件；后台线程把回调放入队列。
+        self._ui_queue.put((callback, args))
+
+    def _on_pair_request(self, item):
+        self._ui(self._append_log, "配对请求: code=%s client=%s label=%s" % (
+            item.get("code"), item.get("client_id"), item.get("label")))
+        self._ui(self._refresh_pending)
+
+    def _on_approval_request(self, item):
+        self._ui(self._append_log, "高风险审批请求: %s %s" % (
+            item.get("action"), item.get("args")))
+        self._ui(self._refresh_pending)
+
+    def _refresh_pending(self):
+        for tree in (self.pair_tree, self.approval_tree):
+            for child in tree.get_children():
+                tree.delete(child)
+        if self.runtime is None or self.runtime.server is None:
+            return
+        items = self.runtime.server.auth.pending_items()
+        import time
+        now = time.time()
+        for item in items["pairs"]:
+            self.pair_tree.insert(
+                "", "end", iid=item["request_id"],
+                values=(item["code"], item["client_id"], item["label"],
+                        max(0, int(item["expires_at"] - now))))
+        for item in items["approvals"]:
+            args = str(item["args"])
+            if len(args) > 80:
+                args = args[:77] + "..."
+            self.approval_tree.insert(
+                "", "end", iid=item["approval_id"],
+                values=(item["action"], args, item["client_id"],
+                        max(0, int(item["expires_at"] - now))))
+
+    def _on_pair_select(self, _event=None):
+        selected = self.pair_tree.selection()
+        if not selected:
+            return
+        values = self.pair_tree.item(selected[0], "values")
+        if values:
+            self.pair_code_var.set(values[0])
+
+    def _selected_pair_id(self):
+        selected = self.pair_tree.selection()
+        return selected[0] if selected else None
+
+    def _selected_approval_id(self):
+        selected = self.approval_tree.selection()
+        return selected[0] if selected else None
+
+    def _decide_pair(self, approve):
+        if self.runtime is None or self.runtime.server is None:
+            return
+        request_id = self._selected_pair_id()
+        if not request_id:
+            messagebox.showinfo("remotectl", "请先选择一个配对请求")
+            return
+        ok, status = self.runtime.server.auth.decide_pair(
+            request_id, self.pair_code_var.get().strip(), approve)
+        if not ok:
+            messagebox.showerror("remotectl", status)
+            return
+        self._append_log("配对决定: %s -> %s" % (request_id[:8], status))
+        self.pair_code_var.set("")
+        self._refresh_pending()
+
+    def _decide_approval(self, approve):
+        if self.runtime is None or self.runtime.server is None:
+            return
+        approval_id = self._selected_approval_id()
+        if not approval_id:
+            messagebox.showinfo("remotectl", "请先选择一个审批请求")
+            return
+        ok, status = self.runtime.server.auth.decide_approval(approval_id, approve)
+        if not ok:
+            messagebox.showerror("remotectl", status)
+            return
+        self._append_log("审批决定: %s -> %s" % (approval_id[:8], status))
+        self._refresh_pending()
 
     def start(self):
         if self.runtime is not None and self.runtime.is_running():
@@ -106,10 +251,13 @@ class AgentGUI:
             on_log=lambda text: self._ui(self._append_log, text),
             on_status=lambda text: self._ui(self._set_status, text),
             on_url=lambda url: self._ui(self.url_var.set, url),
+            on_pair_request=self._on_pair_request,
+            on_approval_request=self._on_approval_request,
         )
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.runtime.start()
+        self._refresh_pending()
 
     def stop(self):
         if self.runtime is not None:
@@ -118,6 +266,7 @@ class AgentGUI:
         self.url_var.set("")
         self.start_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
+        self._refresh_pending()
 
     def on_close(self):
         self.stop()

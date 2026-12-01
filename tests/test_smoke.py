@@ -171,6 +171,24 @@ class TestAgentGUI(unittest.TestCase):
                 root.update_idletasks()
             self.assertTrue(app.runtime.is_running())
             self.assertEqual(app.token_var.get(), "gui-token")
+
+            from remotectl.controller.client import request_pair
+            port = app.runtime.server.server_address[1]
+            started = request_pair("http://127.0.0.1:%d" % port,
+                                   client_id="gui-test", label="gui")
+            self.assertTrue(started["ok"], started)
+            deadline = time.time() + 2
+            while not app.pair_tree.get_children() and time.time() < deadline:
+                root.update()
+                time.sleep(0.05)
+            self.assertEqual(len(app.pair_tree.get_children()), 1)
+            app.pair_tree.selection_set(app.pair_tree.get_children()[0])
+            app._on_pair_select()
+            self.assertEqual(app.pair_code_var.get(), started["data"]["code"])
+            app._decide_pair(True)
+            root.update()
+            self.assertEqual(len(app.pair_tree.get_children()), 0)
+
             app.stop()
             root.update_idletasks()
             self.assertIsNone(app.runtime)
