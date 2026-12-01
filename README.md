@@ -135,9 +135,22 @@ curl -X POST http://127.0.0.1:8790/api/action -H "Content-Type: application/json
 - `exec` 属于高风险动作；`batch` 的风险取决于其中各项动作。
 - Cloudflare Quick Tunnel 是临时地址，无 SLA；重启后 URL 变化。
 - 若凭据泄露：被控端删除 `~/.remotectl/token.txt` 后重启 `serve`，控制端重新执行 `session set`。
+- 配对与高风险审批的决定只在被控端 GUI 进程内完成，HTTP/隧道不提供 `/pair/decide` 或 `/approval/decide`；持有 URL + token 也无法自行放行。
 - 本工具不是长期生产隧道方案；成熟后可替换为 named tunnel，而上层动作接口不变。
 
-## 6. 目录结构
+## 6. 验证状态
+
+2026-12-01 在 Windows 11 实机完成一次公网 Quick Tunnel 端到端验证：
+
+- 公网 `/ping` 返回主机名与用户名。
+- 控制端 `pair` 发起配对，被控端 GUI 核对 6 位码并点击允许，签发会话 token。
+- 经隧道执行 `health`、`screen`（2560×1440 JPEG）、`windows` 均成功。
+- 经隧道发起 `exec` 高风险动作，被控端 GUI 逐条允许后返回 `exit=0` 与 `tunnel-ok`。
+- 从公网直接 `POST /pair/decide` 返回 404 `authorization decisions are local-only`，确认无法绕过 GUI 自我授权。
+
+尚未覆盖：真实跨机（非本机自连）、长时间隧道稳定性、键鼠动作在实体桌面上的效果、打包分发。
+
+## 7. 目录结构
 
 ```text
 remotectl/
@@ -150,6 +163,6 @@ docs/
 tests/
 ```
 
-## 7. 后续扩展
+## 8. 后续扩展
 
 新增 Linux/macOS 时只需增加 `platforms/<os>.py` 并在 `platforms/__init__.py` 中注册；动作名、JSON 契约和 AI agent 调用方式保持不变。不支持的动作通过 `capabilities` 与 `unsupported` 错误码表达。
