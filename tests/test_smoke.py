@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -88,6 +89,53 @@ class TestServerClient(unittest.TestCase):
             payload = json.loads(response.read().decode("utf-8"))
         self.assertTrue(payload["ok"])
         self.assertIn("actions", payload["data"])
+
+
+class TestAuthorization(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = create_server(port=0, token="auth-token")
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_pair_and_high_risk_approval(self):
+        from remotectl.controller.client import RemoteClient, pair_status, request_pair
+        started = request_pair(self.url, client_id="test-client", label="test")
+        self.assertTrue(started["ok"], started)
+        request_id = started["data"]["request_id"]
+        code = started["data"]["code"]
+
+        wrong = "000000" if code != "000000" else "111111"
+        ok, _ = self.server.auth.decide_pair(request_id, wrong, True)
+        self.assertFalse(ok)
+        ok, status = self.server.auth.decide_pair(request_id, code, True)
+        self.assertTrue(ok)
+        self.assertEqual(status, "approved")
+
+        approved = pair_status(self.url, request_id)
+        token = approved["data"]["token"]
+        self.assertTrue(token)
+        client = RemoteClient(self.url, token)
+        self.assertTrue(client.call("health")["ok"])
+
+        def approve_soon():
+            time.sleep(0.3)
+            pending = self.server.auth.pending_items()["approvals"]
+            if pending:
+                self.server.auth.decide_approval(pending[0]["approval_id"], True)
+
+        worker = threading.Thread(target=approve_soon)
+        worker.start()
+        result = client.call("exec", {"cmd": "echo ok", "timeout": 10})
+        worker.join()
+        self.assertTrue(result["ok"], result)
+        self.assertIn("ok", result["data"]["stdout"])
 
 
 class TestRuntime(unittest.TestCase):

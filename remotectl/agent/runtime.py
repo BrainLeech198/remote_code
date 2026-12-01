@@ -13,13 +13,16 @@ from ..core import session
 
 class AgentRuntime:
     def __init__(self, port=8765, token=None, use_tunnel=False,
-                 on_log=None, on_status=None, on_url=None):
+                 on_log=None, on_status=None, on_url=None,
+                 on_pair_request=None, on_approval_request=None):
         self.port = int(port)
         self.token = token or session.load_agent_token()
         self.use_tunnel = bool(use_tunnel)
         self.on_log = on_log or (lambda text: None)
         self.on_status = on_status or (lambda text: None)
         self.on_url = on_url or (lambda url: None)
+        self.on_pair_request = on_pair_request or (lambda item: None)
+        self.on_approval_request = on_approval_request or (lambda item: None)
 
         self.server = None
         self.worker = None
@@ -39,7 +42,11 @@ class AgentRuntime:
         if self.server is not None:
             return self.url
         self._stop_event.clear()
-        self.server = create_server(port=self.port, token=self.token)
+        self.server = create_server(
+            port=self.port, token=self.token,
+            on_pair_request=self.on_pair_request,
+            on_approval_request=self.on_approval_request,
+        )
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
         self._log("agent listening on 127.0.0.1:%d" % self.port)

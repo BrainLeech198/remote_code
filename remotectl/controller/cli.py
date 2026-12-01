@@ -7,10 +7,10 @@ import argparse
 import base64
 import json
 import os
-import time
+import uuid
 
 from ..core import envelope, manifest, session
-from .client import RemoteClient
+from .client import RemoteClient, request_pair, wait_for_pair
 
 ACTIONS = [
     "health", "capabilities", "windows", "resolution", "screen",
@@ -99,6 +99,33 @@ def _make_action_handler(action):
     return handler
 
 
+def _pair_handler(args):
+    """向被控端发起配对，等待 GUI 批准后保存会话。"""
+    url = args.url or os.environ.get("REMOTE_URL")
+    if not url:
+        return emit(envelope.failure("bad_request", "--url or REMOTE_URL is required"),
+                    args.pretty)
+    client_id = args.client_id or uuid.uuid4().hex
+    started = request_pair(url, client_id=client_id, label=args.label or "")
+    if not started.get("ok"):
+        return emit(started, args.pretty)
+    info = started["data"]
+    result = wait_for_pair(url, info["request_id"], timeout=args.timeout)
+    if not result.get("ok"):
+        return emit(result, args.pretty)
+    status = (result.get("data") or {}).get("status")
+    if status != "approved":
+        return emit(envelope.failure(
+            "pairing_rejected", "配对未被授权：%s" % status,
+            data={"code": info["code"], "status": status}), args.pretty)
+    token = (result.get("data") or {}).get("token")
+    session.set_profile(args.name, url, token)
+    return emit(envelope.success({
+        "name": args.name, "code": info["code"], "status": "approved",
+        "token_masked": token[:4] + "..." + token[-4:],
+    }, action="pair"), args.pretty)
+
+
 def _session_handler(args):
     operation = args.operation
     if operation == "set":
@@ -184,6 +211,14 @@ def register_controller(subparsers, common):
     tools_parser.add_argument("--raw", action="store_true",
                               help="只输出工具数组，不包统一信封")
     tools_parser.set_defaults(func=_tools_handler)
+
+    pair_parser = subparsers.add_parser("pair", parents=[common],
+                                        help="发起配对，等待被控端 GUI 授权")
+    pair_parser.add_argument("name", help="保存的会话名")
+    pair_parser.add_argument("--label", default="", help="控制端显示名称")
+    pair_parser.add_argument("--client-id", default=None)
+    pair_parser.add_argument("--timeout", type=int, default=300)
+    pair_parser.set_defaults(func=_pair_handler)
 
     session_parser = subparsers.add_parser("session", parents=[common],
                                            help="管理控制端会话")

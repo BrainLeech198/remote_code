@@ -27,6 +27,10 @@ ERROR_CODES = {
     "internal_error": "内部异常",
     "no_session": "未配置控制会话",
     "connection_error": "无法连接远端",
+    "approval_required": "高风险动作需要被控端授权",
+    "approval_rejected": "高风险动作被被控端拒绝",
+    "pairing_pending": "配对请求等待被控端确认",
+    "pairing_rejected": "配对请求被被控端拒绝",
 }
 
 
