@@ -253,8 +253,14 @@ class AgentHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path in ("/pair/request", "/pair/decide", "/approval/decide"):
+        if path == "/pair/request":
             self._send(200, self._handle_local_auth(path))
+            return
+        if path in ("/pair/decide", "/approval/decide"):
+            # 授权决定只能由被控端 GUI 在进程内调用；禁止经 HTTP/隧道暴露，
+            # 否则持有 URL 的任意控制端可自行批准配对与高风险动作。
+            self._send(404, envelope.failure(
+                "not_found", "authorization decisions are local-only"))
             return
         if not self._authorized():
             self._send(403, envelope.failure("unauthorized", "invalid or missing X-Token"))
@@ -315,19 +321,6 @@ class AgentHandler(BaseHTTPRequestHandler):
                 self.server.auth.create_pair(
                     payload.get("client_id"), payload.get("label", "")),
                 action="pair.request")
-        if path == "/pair/decide":
-            ok, status = self.server.auth.decide_pair(
-                payload.get("request_id"), payload.get("code"),
-                bool(payload.get("approve")))
-            if not ok:
-                return envelope.failure("bad_request", status, action="pair.decide")
-            return envelope.success({"status": status}, action="pair.decide")
-        if path == "/approval/decide":
-            ok, status = self.server.auth.decide_approval(
-                payload.get("approval_id"), bool(payload.get("approve")))
-            if not ok:
-                return envelope.failure("bad_request", status, action="approval.decide")
-            return envelope.success({"status": status}, action="approval.decide")
         return envelope.failure("not_found", "unknown path")
 
     def log_message(self, fmt, *args):

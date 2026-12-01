@@ -134,8 +134,8 @@ python -m remotectl api --port 8790 --api-token <本地API令牌>
 | POST | `/pair/request` | 发起配对，body `{"client_id","label"}`，返回 `request_id` 与 6 位 `code` |
 | GET | `/pair/status?request_id=...` | 轮询配对状态；批准后返回会话 `token` |
 | GET | `/approval/status?approval_id=...` | 轮询高风险动作审批状态；批准后返回一次性 `token` |
-| POST | `/pair/decide` | 本地 GUI 用：`{"request_id","code","approve":true/false}` |
-| POST | `/approval/decide` | 本地 GUI 用：`{"approval_id","approve":true/false}` |
+
+**安全边界**：授权决定（`pair/decide`、`approval/decide`）**不提供 HTTP 端点**，只能由被控端 GUI 在进程内调用。即使持有公网 URL 与 agent token，也无法自行批准配对或高风险动作；这是防止隧道把授权机制绕过的必要限制。
 
 授权粒度为 C 级：
 

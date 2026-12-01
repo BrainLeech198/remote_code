@@ -137,6 +137,23 @@ class TestAuthorization(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertIn("ok", result["data"]["stdout"])
 
+    def test_decision_endpoints_not_exposed(self):
+        """授权决定不得经 HTTP/隧道暴露，否则控制端可自行放行。"""
+        import urllib.error
+        import urllib.request
+        cases = (
+            ("/pair/decide", {"request_id": "any", "code": "000000",
+                              "approve": True}),
+            ("/approval/decide", {"approval_id": "any", "approve": True}),
+        )
+        for path, body in cases:
+            request = urllib.request.Request(
+                self.url + path, data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(caught.exception.code, 404, path)
+
 
 class TestRuntime(unittest.TestCase):
     def test_start_stop(self):
