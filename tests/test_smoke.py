@@ -155,6 +155,22 @@ class TestAuthorization(unittest.TestCase):
             self.assertEqual(caught.exception.code, 404, path)
 
 
+class TestCLI(unittest.TestCase):
+    def test_exec_optional_params_are_flags(self):
+        from remotectl.__main__ import build_parser
+        args = build_parser().parse_args(
+            ["exec", "echo hi", "--profile", "e2e"])
+        self.assertEqual(args.cmd, ["echo hi"])
+        self.assertIsNone(args.cwd)
+        self.assertIsNone(args.timeout)
+
+    def test_exec_timeout_accepts_integer(self):
+        from remotectl.__main__ import build_parser
+        args = build_parser().parse_args(
+            ["exec", "echo hi", "--timeout", "15"])
+        self.assertEqual(args.timeout, 15)
+
+
 class TestRuntime(unittest.TestCase):
     def test_start_stop(self):
         from remotectl.agent.runtime import AgentRuntime

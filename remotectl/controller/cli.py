@@ -40,7 +40,13 @@ def _add_action_arguments(parser, action):
         elif name == "max_width":
             parser.add_argument("--max-width", type=int, default=None)
         else:
-            parser.add_argument(name, type=int, help=name)
+            kind = int if spec.get("type") == "integer" else str
+            if spec.get("required", False):
+                parser.add_argument(name, type=kind, help=name)
+            else:
+                parser.add_argument(
+                    "--" + name.replace("_", "-"), dest=name,
+                    type=kind, default=None, help=name)
     if action == "screen":
         parser.add_argument("--save", default=None, help="保存 JPEG 到指定路径")
         parser.add_argument("--keep-base64", action="store_true",
