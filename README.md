@@ -166,3 +166,5 @@ tests/
 ## 8. 后续扩展
 
 新增 Linux/macOS 时只需增加 `platforms/<os>.py` 并在 `platforms/__init__.py` 中注册；动作名、JSON 契约和 AI agent 调用方式保持不变。不支持的动作通过 `capabilities` 与 `unsupported` 错误码表达。
+
+待办需求（含「运行全部批准」危险授权模式的设计约束、打包、跨机验证等）见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
