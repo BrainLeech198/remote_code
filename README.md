@@ -37,6 +37,14 @@ AGENT_TOKEN=<随机 token>
 python -m remotectl serve --port 8765
 ```
 
+带 Tkinter 的 Python 可改用图形界面（启动/停止、URL 与 token 一键复制、活动日志）：
+
+```powershell
+py -3.13 -m remotectl gui --tunnel
+```
+
+若 `python` 缺少 Tkinter，可用 `py -3.13` 或 python.org 安装包；核心 CLI 不依赖 Tkinter。
+
 ## 3. 控制端：连接并操作
 
 推荐用命名会话保存连接信息：

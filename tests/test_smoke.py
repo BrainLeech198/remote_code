@@ -90,5 +90,45 @@ class TestServerClient(unittest.TestCase):
         self.assertIn("actions", payload["data"])
 
 
+class TestRuntime(unittest.TestCase):
+    def test_start_stop(self):
+        from remotectl.agent.runtime import AgentRuntime
+        import urllib.request
+        runtime = AgentRuntime(port=0, token="runtime-token", use_tunnel=False)
+        runtime.start()
+        port = runtime.server.server_address[1]
+        with urllib.request.urlopen(
+            "http://127.0.0.1:%d/ping" % port, timeout=5
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertTrue(runtime.is_running())
+        runtime.stop()
+        self.assertFalse(runtime.is_running())
+
+
+class TestAgentGUI(unittest.TestCase):
+    def test_gui_construct_and_start_stop(self):
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            self.skipTest("Tkinter not available in this interpreter")
+        from remotectl.agent.gui import AgentGUI
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            app = AgentGUI(root, port=0, token="gui-token", tunnel=False)
+            app.start()
+            for _ in range(5):
+                root.update_idletasks()
+            self.assertTrue(app.runtime.is_running())
+            self.assertEqual(app.token_var.get(), "gui-token")
+            app.stop()
+            root.update_idletasks()
+            self.assertIsNone(app.runtime)
+        finally:
+            root.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

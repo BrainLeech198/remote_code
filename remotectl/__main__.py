@@ -15,6 +15,12 @@ from .agent.serve import run_serve
 from .controller.cli import register_controller
 
 
+def _run_gui(args):
+    # 延迟导入：没有 Tkinter 的 Python 仍可使用其余 CLI 功能。
+    from .agent.gui import run_gui
+    return run_gui(args)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="remotectl",
@@ -34,6 +40,12 @@ def build_parser():
     serve_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
     serve_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
     serve_parser.set_defaults(func=run_serve)
+
+    gui_parser = subparsers.add_parser("gui", help="以被控端身份启动图形界面")
+    gui_parser.add_argument("--port", type=int, default=8765)
+    gui_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
+    gui_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
+    gui_parser.set_defaults(func=_run_gui)
 
     register_controller(subparsers, common)
     return parser
