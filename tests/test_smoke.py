@@ -1,0 +1,94 @@
+"""无外部依赖的烟雾测试：信封、命令总线、被控端服务与控制端客户端。"""
+
+import json
+import os
+import sys
+import threading
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from remotectl.agent.server import create_server  # noqa: E402
+from remotectl.controller.client import RemoteClient  # noqa: E402
+from remotectl.core import envelope, manifest  # noqa: E402
+from remotectl.core.bus import dispatch  # noqa: E402
+
+
+class TestEnvelope(unittest.TestCase):
+    def test_success_and_failure(self):
+        ok = envelope.success({"a": 1}, action="health")
+        self.assertTrue(ok["ok"])
+        self.assertEqual(ok["data"], {"a": 1})
+        bad = envelope.failure("bad_request", "oops")
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error_code"], "bad_request")
+
+
+class TestManifest(unittest.TestCase):
+    def test_manifest_shape(self):
+        data = manifest.build("windows")
+        self.assertEqual(data["schema_version"], "1.0")
+        names = {item["name"] for item in data["actions"]}
+        self.assertIn("exec", names)
+        self.assertIn("click", names)
+        self.assertIn("click", data["supported"])
+
+
+class TestBus(unittest.TestCase):
+    def test_unknown_action(self):
+        result = dispatch("does-not-exist")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "not_found")
+
+    def test_bad_parameter(self):
+        result = dispatch("click", {"x": "oops", "y": 1})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "bad_request")
+
+    def test_batch_partial_failure(self):
+        result = dispatch("batch", {"actions": [
+            {"action": "health"},
+            {"action": "unknown"},
+        ]})
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["data"]["results"][0]["ok"])
+        self.assertFalse(result["data"]["results"][1]["ok"])
+
+
+class TestServerClient(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = create_server(port=0, token="test-token")
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_health(self):
+        client = RemoteClient("http://127.0.0.1:%d" % self.port, "test-token")
+        result = client.call("health")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["action"], "health")
+
+    def test_wrong_token(self):
+        client = RemoteClient("http://127.0.0.1:%d" % self.port, "wrong-token")
+        result = client.call("health")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "unauthorized")
+
+    def test_manifest_is_public(self):
+        import urllib.request
+        with urllib.request.urlopen(
+            "http://127.0.0.1:%d/manifest" % self.port, timeout=5
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertIn("actions", payload["data"])
+
+
+if __name__ == "__main__":
+    unittest.main()
