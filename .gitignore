@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Test / build
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+
+# Credentials and runtime state
+token.txt
+session.json
+*.log
+.env
+
+# External binaries (download at runtime)
+cloudflared.exe
+
+# Temporary / backup artifacts
+temp/
+*.bak
+*_bak_*
+
+# OS
+.DS_Store
+Thumbs.db
