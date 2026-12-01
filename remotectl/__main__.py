@@ -1,10 +1,18 @@
-"""remotectl CLI 入口。"""
+"""remotectl CLI 入口。
+
+用法：
+  python -m remotectl serve --tunnel           # 被控端
+  python -m remotectl session set dev URL TOKEN
+  python -m remotectl health                   # 控制端动作
+  python -m remotectl api --port 8790          # 本地 HTTP 控制 API
+"""
 
 import argparse
 import sys
 
 from . import __version__
 from .agent.serve import run_serve
+from .controller.cli import register_controller
 
 
 def build_parser():
@@ -15,12 +23,19 @@ def build_parser():
     parser.add_argument("--version", action="version", version="remotectl " + __version__)
     subparsers = parser.add_subparsers(dest="command")
 
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--profile", default=None, help="会话名")
+    common.add_argument("--url", default=None, help="直接指定被控端 URL")
+    common.add_argument("--token", default=None, help="直接指定 token")
+    common.add_argument("--pretty", action="store_true", help="缩进输出 JSON")
+
     serve_parser = subparsers.add_parser("serve", help="以被控端身份启动本机命令服务")
     serve_parser.add_argument("--port", type=int, default=8765)
     serve_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
     serve_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
     serve_parser.set_defaults(func=run_serve)
 
+    register_controller(subparsers, common)
     return parser
 
 
