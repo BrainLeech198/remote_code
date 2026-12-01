@@ -127,6 +127,22 @@ python -m remotectl api --port 8790 --api-token <本地API令牌>
 
 所有响应都是统一信封。认证：若启动时指定了 `--api-token`，所有请求需带 `X-Token` 头。
 
+### 4.1 被控端授权接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/pair/request` | 发起配对，body `{"client_id","label"}`，返回 `request_id` 与 6 位 `code` |
+| GET | `/pair/status?request_id=...` | 轮询配对状态；批准后返回会话 `token` |
+| GET | `/approval/status?approval_id=...` | 轮询高风险动作审批状态；批准后返回一次性 `token` |
+| POST | `/pair/decide` | 本地 GUI 用：`{"request_id","code","approve":true/false}` |
+| POST | `/approval/decide` | 本地 GUI 用：`{"approval_id","approve":true/false}` |
+
+授权粒度为 C 级：
+
+1. **配对授权**：控制端 `python -m remotectl pair NAME --url URL` 会显示配对码；被控端 GUI 显示同一码，人工核对并点击允许后签发会话 token。
+2. **低风险动作**：配对后自动执行。
+3. **高风险动作**（`exec` / `batch`）：第一次调用返回 `approval_required` 与 `approval_id`；控制端客户端自动轮询 `/approval/status`，GUI 批准后用一次性凭据重发。对 AI agent 表现为一次普通调用。
+
 示例：
 
 ```http
@@ -229,10 +245,15 @@ python -m remotectl tools --format schema --raw
 | `internal_error` | 内部异常 |
 | `no_session` | 控制端未配置会话 |
 | `connection_error` | 无法连接远端 |
+| `approval_required` | 高风险动作等待被控端 GUI 授权 |
+| `approval_rejected` | 高风险动作被拒绝或过期 |
+| `pairing_pending` | 配对请求等待被控端确认 |
+| `pairing_rejected` | 配对请求被拒绝 |
 
 ## 8. 安全与限制
 
 - 被控服务只监听 `127.0.0.1`；公网入口是临时 Cloudflare Quick Tunnel。
+- URL + bootstrap token 只能用于启动配对；真正可执行的会话 token 必须由被控端 GUI 显式批准后才签发。
 - `/ping` 与 `/manifest` 免 token；其他被控端点必须带 `X-Token`。
 - 本地 API 默认只绑定 localhost；不要通过隧道或反向代理暴露。
 - 临时隧道 URL 重启即变；agent 应把 URL 变化视为会话失效，提示用户更新。

@@ -45,12 +45,14 @@ py -3.13 -m remotectl gui --tunnel
 
 若 `python` 缺少 Tkinter，可用 `py -3.13` 或 python.org 安装包；核心 CLI 不依赖 Tkinter。
 
+**授权模型**：被控端不会仅凭 URL + token 放行。控制端先发起配对，被控端 GUI 显示 6 位配对码，人工核对后点击允许，才签发会话 token。之后低风险动作（只读、鼠标键盘）自动执行；高风险动作 `exec` / `batch` 每次都需在被控端 GUI 点“允许执行”。
+
 ## 3. 控制端：连接并操作
 
-推荐用命名会话保存连接信息：
+推荐走配对授权（被控端 GUI 会显示配对码并要求点击允许）：
 
 ```powershell
-python -m remotectl session set dev https://<随机>.trycloudflare.com <token>
+python -m remotectl pair dev --url https://<随机>.trycloudflare.com --label "我的控制端"
 python -m remotectl health
 python -m remotectl windows
 python -m remotectl resolution
@@ -65,6 +67,13 @@ python -m remotectl exec "whoami"
 $env:REMOTE_URL = "https://<随机>.trycloudflare.com"
 $env:REMOTE_TOKEN = "<token>"
 python -m remotectl health
+```
+
+两侧 GUI：
+
+```powershell
+py -3.13 -m remotectl gui --role agent --tunnel   # 被控端：授权、日志、URL/token
+py -3.13 -m remotectl control-gui                 # 控制端：配对、会话、动作、结果
 ```
 
 查看动作清单（本地，无需连接）：
