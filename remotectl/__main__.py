@@ -17,8 +17,17 @@ from .controller.cli import register_controller
 
 def _run_gui(args):
     # 延迟导入：没有 Tkinter 的 Python 仍可使用其余 CLI 功能。
+    role = getattr(args, "role", "agent")
+    if role == "controller":
+        from .controller.gui import run_controller_gui
+        return run_controller_gui(args)
     from .agent.gui import run_gui
     return run_gui(args)
+
+
+def _run_controller_gui(args):
+    args.role = "controller"
+    return _run_gui(args)
 
 
 def build_parser():
@@ -41,11 +50,16 @@ def build_parser():
     serve_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
     serve_parser.set_defaults(func=run_serve)
 
-    gui_parser = subparsers.add_parser("gui", help="以被控端身份启动图形界面")
+    gui_parser = subparsers.add_parser("gui", help="启动图形界面（被控端或控制端）")
+    gui_parser.add_argument("--role", choices=["agent", "controller"], default="agent",
+                            help="界面角色：agent=被控端，controller=控制端")
     gui_parser.add_argument("--port", type=int, default=8765)
     gui_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
-    gui_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
+    gui_parser.add_argument("--tunnel", action="store_true", help="被控端同时启动 Cloudflare 隧道")
     gui_parser.set_defaults(func=_run_gui)
+
+    control_gui_parser = subparsers.add_parser("control-gui", help="启动控制端图形界面")
+    control_gui_parser.set_defaults(func=_run_controller_gui)
 
     register_controller(subparsers, common)
     return parser

@@ -139,7 +139,15 @@ class AgentGUI:
         self.log.see("end")
 
     def _schedule_drain(self):
-        self.root.after(100, self._drain_queue)
+        self._after_id = self.root.after(100, self._drain_queue)
+
+    def close(self):
+        if getattr(self, "_after_id", None):
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
 
     def _drain_queue(self):
         try:
@@ -270,6 +278,7 @@ class AgentGUI:
 
     def on_close(self):
         self.stop()
+        self.close()
         self.root.destroy()
 
     def _copy(self, text):

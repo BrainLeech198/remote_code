@@ -193,7 +193,37 @@ class TestAgentGUI(unittest.TestCase):
             root.update_idletasks()
             self.assertIsNone(app.runtime)
         finally:
+            app.close()
             root.destroy()
+
+
+class TestControllerGUI(unittest.TestCase):
+    def test_construct_and_call(self):
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            self.skipTest("Tkinter not available in this interpreter")
+        from remotectl.agent.server import create_server
+        from remotectl.controller.gui import ControllerGUI
+        server = create_server(port=0, token="controller-token")
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        root = tkinter.Tk()
+        root.withdraw()
+        try:
+            app = ControllerGUI(root)
+            root.update()
+            self.assertIn("health", app.action_combo["values"])
+            app.url_var.set("http://127.0.0.1:%d" % port)
+            app.token_var.set("controller-token")
+            result = app.call_sync("health")
+            self.assertTrue(result["ok"], result)
+        finally:
+            app.close()
+            root.destroy()
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
