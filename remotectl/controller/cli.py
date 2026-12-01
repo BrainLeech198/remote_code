@@ -125,6 +125,48 @@ def _manifest_handler(args):
     return emit(envelope.success(manifest.build(), action="manifest"), args.pretty)
 
 
+def _tools_handler(args):
+    """从 manifest 生成 AI agent 可直接使用的工具定义。"""
+    tools = []
+    for name, definition in sorted(manifest.ACTIONS.items()):
+        properties = {}
+        required = []
+        for param, spec in definition.get("params", {}).items():
+            prop = {"type": spec.get("type", "string")}
+            if spec.get("description"):
+                prop["description"] = spec["description"]
+            if prop["type"] == "array":
+                prop["items"] = {"type": "object"}
+            properties[param] = prop
+            if spec.get("required"):
+                required.append(param)
+        parameters = {"type": "object", "properties": properties}
+        if required:
+            parameters["required"] = required
+        function_name = "remotectl_" + name.replace("-", "_")
+        if args.format == "openai":
+            tools.append({
+                "type": "function",
+                "function": {
+                    "name": function_name,
+                    "description": definition["summary"],
+                    "parameters": parameters,
+                },
+            })
+        else:
+            tools.append({
+                "name": function_name,
+                "description": definition["summary"],
+                "parameters": parameters,
+            })
+    if args.raw:
+        print(json.dumps(tools, ensure_ascii=False, indent=2 if args.pretty else None))
+        return 0
+    return emit(envelope.success(
+        {"format": args.format, "count": len(tools), "tools": tools},
+        action="tools"), args.pretty)
+
+
 def _api_handler(args):
     from ..controller.api import run_api
     return run_api(args)
@@ -134,6 +176,14 @@ def register_controller(subparsers, common):
     subparsers.add_parser("manifest", parents=[common],
                           help="输出完整动作 schema（本地，无需连接）"
                           ).set_defaults(func=_manifest_handler)
+
+    tools_parser = subparsers.add_parser("tools", parents=[common],
+                                         help="导出 AI agent function-calling 工具定义")
+    tools_parser.add_argument("--format", choices=["openai", "schema"], default="openai",
+                              help="输出格式：openai 工具定义或通用 JSON Schema")
+    tools_parser.add_argument("--raw", action="store_true",
+                              help="只输出工具数组，不包统一信封")
+    tools_parser.set_defaults(func=_tools_handler)
 
     session_parser = subparsers.add_parser("session", parents=[common],
                                            help="管理控制端会话")

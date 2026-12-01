@@ -181,7 +181,16 @@ Content-Type: application/json
 
 ## 6. 给 agent 的工具定义建议
 
-对每个动作生成一个 function/tool 定义即可。以 `click` 为例，可直接把 manifest 的 `params` 转成 JSON Schema：
+可直接导出全部工具定义，无需手写：
+
+```powershell
+python -m remotectl tools --format openai --raw
+python -m remotectl tools --format schema --raw
+```
+
+`--format openai` 输出 `{"type":"function","function":{...}}` 数组；`--format schema` 输出通用 `{name, description, parameters}` 数组；去掉 `--raw` 则包一层统一信封。
+
+以 `click` 为例，导出结果等价于：
 
 ```json
 {

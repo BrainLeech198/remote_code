@@ -63,7 +63,10 @@ python -m remotectl health
 
 ```powershell
 python -m remotectl manifest --pretty
+python -m remotectl tools --format openai --raw
 ```
+
+`tools` 会直接从 manifest 生成 AI agent 可加载的 function-calling 工具定义。
 
 截图并保存到控制端：
 
