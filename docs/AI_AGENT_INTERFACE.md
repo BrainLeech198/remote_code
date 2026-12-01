@@ -1,0 +1,231 @@
+# AI agent 接口说明
+
+版本：schema 1.0，对应 `remotectl 0.1.0`。
+
+本文是控制端 AI agent 的契约来源。不同 agent 只需选择一种调用通道：
+
+- **Shell 型 agent**：调用 `python -m remotectl <动作>`，解析 stdout 的 JSON。
+- **HTTP 型 agent**：调用本地 API `http://127.0.0.1:8790/api/...`，解析响应 JSON。
+
+两条通道共享同一命令总线，动作名、参数名、返回结构一致。
+
+## 1. 统一返回信封
+
+所有动作与 API 都返回如下结构（`/ping` 也使用此结构）：
+
+```json
+{
+  "ok": true,
+  "data": {},
+  "error": null,
+  "error_code": null,
+  "elapsed_ms": 12,
+  "action": "windows",
+  "platform": "windows"
+}
+```
+
+失败时：
+
+```json
+{
+  "ok": false,
+  "data": null,
+  "error": "invalid integer parameter: x",
+  "error_code": "bad_request",
+  "elapsed_ms": 0,
+  "action": "click",
+  "platform": "windows"
+}
+```
+
+规则：
+
+- 只看 `ok` 判断成功与否；不要靠 HTTP 状态码或退出码猜结果。
+- `error_code` 是稳定机器码，适合 agent 做分支决策。
+- `data` 的具体结构由动作决定，见第 5 节。
+- CLI 退出码：`ok=true` 为 0，否则为 1。
+
+## 2. 能力发现（建议 agent 启动时先调用）
+
+### 2.1 本地 manifest
+
+```powershell
+python -m remotectl manifest
+```
+
+或 HTTP：
+
+```http
+GET http://127.0.0.1:8790/api/manifest
+```
+
+返回 `data` 包含：
+
+- `schema_version`
+- `actions`：每个动作的 `name`、`summary`、`params`、`returns`、`risk`、`platforms`
+- `error_codes`
+
+`risk` 取值：`none`（只读）、`low`（移动焦点/指针/输入）、`high`（任意命令）、`mixed`（批量）。
+
+### 2.2 远程能力探测
+
+```powershell
+python -m remotectl capabilities
+python -m remotectl health
+```
+
+`capabilities` 返回实际平台支持表；`health` 返回主机名、用户名和平台。建议流程：**health → capabilities → 根据 risk 决定是否调用**。
+
+## 3. 通道 A：Shell 型 agent（CLI）
+
+通用形式：
+
+```powershell
+python -m remotectl <动作> [参数] [--profile 会话名] [--url URL] [--token TOKEN] [--pretty]
+```
+
+连接信息优先级：
+
+1. 命令行 `--url` + `--token`
+2. 环境变量 `REMOTE_URL` + `REMOTE_TOKEN`
+3. `--profile` 指定的命名会话
+4. 当前激活会话
+
+会话管理：
+
+```powershell
+python -m remotectl session set dev https://xxx.trycloudflare.com <token>
+python -m remotectl session list
+python -m remotectl session use dev
+python -m remotectl session delete dev
+```
+
+`session list` 返回的 token 已脱敏。
+
+## 4. 通道 B：HTTP 型 agent（本地 API）
+
+启动：
+
+```powershell
+python -m remotectl api --port 8790
+# 可选认证：
+python -m remotectl api --port 8790 --api-token <本地API令牌>
+```
+
+### 端点表
+
+| 方法 | 路径 | 请求体 | 说明 |
+|---|---|---|---|
+| GET | `/api/manifest` | — | 本地动作 schema |
+| GET | `/api/sessions` | — | 会话列表，token 脱敏 |
+| GET | `/api/health` | — | 转发远程 health |
+| GET | `/api/capabilities` | — | 转发远程 capabilities |
+| POST | `/api/session` | `{"name","url","token"}` | 写入并激活会话 |
+| POST | `/api/action` | `{"action","args", "profile"/"url"/"token" 可选}` | 执行任意动作 |
+| POST | `/api/exec` | `{"cmd","cwd"?,"timeout"?}` | 执行 shell 命令 |
+
+所有响应都是统一信封。认证：若启动时指定了 `--api-token`，所有请求需带 `X-Token` 头。
+
+示例：
+
+```http
+POST /api/action HTTP/1.1
+Content-Type: application/json
+
+{"action":"click","args":{"x":420,"y":360}}
+```
+
+```http
+POST /api/exec HTTP/1.1
+Content-Type: application/json
+
+{"cmd":"whoami","timeout":30}
+```
+
+## 5. 动作参考
+
+### 5.1 只读 / 无副作用
+
+| 动作 | CLI 形式 | 参数 | `data` |
+|---|---|---|---|
+| `health` | `health` | — | `host`、`user`、`platform` |
+| `capabilities` | `capabilities` | — | `platform`、`capabilities` |
+| `manifest` | `manifest` | — | schema 全量 |
+| `windows` | `windows` | — | 数组：`title`、`handle`、`x`、`y`、`width`、`height` |
+| `resolution` | `resolution` | — | `width`、`height`、`x`、`y` |
+| `screen` | `screen [--max-width N] [--save 路径]` | `max_width`? | `mime`、`width`、`height`、`base64`、`bytes`；CLI 加 `--save` 时改为返回 `path` 并移除 base64 |
+
+### 5.2 低风险桌面操作（Windows）
+
+| 动作 | CLI 形式 | 参数 | `data` |
+|---|---|---|---|
+| `focus` | `focus 标题关键词` | `title`：必须唯一匹配 | `title`、`focused` |
+| `click` | `click X Y` | `x`、`y` | `x`、`y`、`clicks` |
+| `double-click` | `double-click X Y` | `x`、`y` | `x`、`y`、`clicks` |
+| `drag` | `drag X1 Y1 X2 Y2` | `x1`、`y1`、`x2`、`y2` | `from`、`to` |
+| `scroll` | `scroll X Y DELTA` | `x`、`y`、`delta`（正上负下） | `x`、`y`、`delta` |
+| `key` | `key F5` / `key CTRL+R` | `keys` | `sendkeys` |
+| `type` | `type "要输入的文字"` | `text` | `characters`、`method` |
+
+`key` 支持 `CTRL`、`ALT`、`SHIFT` 组合，以及 `ENTER`、`ESC`、`TAB`、`F1`–`F12` 和单字符。`type` 通过剪贴板 + Ctrl+V 实现，支持中文，并在结束时尽量恢复原剪贴板内容。
+
+### 5.3 高风险
+
+| 动作 | CLI 形式 | 参数 | `data` |
+|---|---|---|---|
+| `exec` | `exec "命令"` | `cmd`、可选 `cwd`、`timeout`（默认 300） | `cmd`、`exit`、`stdout`、`stderr`、`elapsed` |
+| `batch` | `batch '[{"action":"windows"},{"action":"resolution"}]'` | `actions` 数组，最多 50 项 | `results`、`count` |
+
+`batch` 各项结果仍是统一信封；某一项失败不会中断后续项。agent 应逐项检查 `ok`。
+
+## 6. 给 agent 的工具定义建议
+
+对每个动作生成一个 function/tool 定义即可。以 `click` 为例，可直接把 manifest 的 `params` 转成 JSON Schema：
+
+```json
+{
+  "name": "remotectl_click",
+  "description": "在被控 Windows 电脑的指定屏幕坐标单击",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "x": {"type": "integer", "description": "屏幕 X 像素"},
+      "y": {"type": "integer", "description": "屏幕 Y 像素"}
+    },
+    "required": ["x", "y"]
+  }
+}
+```
+
+推荐 agent 决策顺序：
+
+1. 调 `manifest` 或 `/api/manifest`，生成本次会话的工具列表。
+2. 调 `health` 确认可达，必要时调 `capabilities` 排除不支持动作。
+3. 根据 `risk` 决定是否需要向用户确认；`high` 建议始终确认。
+4. 调用动作，只看信封中的 `ok` 与 `error_code`。
+5. 对 GUI 操作，先 `windows`/`resolution` 获取坐标范围，再 `focus`，最后 `click`/`type`。
+
+## 7. 错误码
+
+| code | 含义 |
+|---|---|
+| `bad_request` | 参数或请求体不合法 |
+| `unauthorized` | 缺少或错误的 token |
+| `forbidden` | 认证通过但无权限（预留） |
+| `not_found` | 动作或路径不存在 |
+| `unsupported` | 当前平台不支持该动作 |
+| `timeout` | 执行超时 |
+| `remote_error` | 远端返回异常内容 |
+| `internal_error` | 内部异常 |
+| `no_session` | 控制端未配置会话 |
+| `connection_error` | 无法连接远端 |
+
+## 8. 安全与限制
+
+- 被控服务只监听 `127.0.0.1`；公网入口是临时 Cloudflare Quick Tunnel。
+- `/ping` 与 `/manifest` 免 token；其他被控端点必须带 `X-Token`。
+- 本地 API 默认只绑定 localhost；不要通过隧道或反向代理暴露。
+- 临时隧道 URL 重启即变；agent 应把 URL 变化视为会话失效，提示用户更新。
+- 截图可能漏掉 GPU 合成的 WebGL 画布；不要仅凭截图判断页面是否渲染。
+- 跨平台语义差异通过 `capabilities` 与 `unsupported` 表达，agent 不应假定所有动作在所有平台存在。
