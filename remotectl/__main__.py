@@ -62,6 +62,15 @@ def build_parser():
     control_gui_parser.set_defaults(func=_run_controller_gui)
 
     register_controller(subparsers, common)
+    lan_agent = subparsers.add_parser("lan-agent", help="临时局域网被控端")
+    lan_agent.set_defaults(func=lambda args: __import__(
+        "remotectl.agent.lan", fromlist=["run_gui"]).run_gui())
+    lan_controller = subparsers.add_parser("lan-controller", help="临时局域网控制端")
+    lan_controller.set_defaults(func=lambda args: __import__(
+        "remotectl.controller.lan", fromlist=["run_gui"]).run_gui())
+    app = subparsers.add_parser("desktop", help="打开统一桌面首页")
+    app.set_defaults(func=lambda args: __import__(
+        "remotectl.lan_app", fromlist=["run_gui"]).run_gui())
     return parser
 
 

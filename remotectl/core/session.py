@@ -6,7 +6,9 @@
 
 import json
 import os
+import re
 import tempfile
+from urllib.parse import urlsplit
 
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".remotectl")
 SESSIONS_FILE = os.path.join(CONFIG_DIR, "sessions.json")
@@ -127,6 +129,74 @@ def get_connection(name=None, url=None, token=None):
     if not profile or not profile.get("url") or not profile.get("token"):
         return None, None, None
     return profile["url"], profile["token"], target
+
+
+class NamedSessionError(Exception):
+    """A safe classification for a strict, read-only named lookup."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _valid_base_url(value):
+    if not isinstance(value, str) or not value or any(
+        not char.isprintable() or char.isspace() or char in "\\?#"
+        for char in value
+    ):
+        return False
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+        if (parts.scheme not in ("http", "https") or not host or "%" in host
+                or parts.username is not None or parts.password is not None
+                or (port is not None and not 1 <= port <= 65535)
+                or parts.netloc.endswith(":")):
+            return False
+        if ":" in host:
+            import ipaddress
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", parts.netloc):
+                return False
+            ipaddress.IPv6Address(host)
+        else:
+            if not re.fullmatch(r"[^:\[\]]+(?::[0-9]+)?", parts.netloc):
+                return False
+            ascii_host = host.encode("idna").decode("ascii").rstrip(".")
+            if not ascii_host or len(ascii_host) > 253 or any(
+                not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                for label in ascii_host.split(".")
+            ):
+                return False
+        # urllib's request target must be ASCII.
+        parts.path.encode("ascii")
+        return True
+    except (ValueError, UnicodeError):
+        return False
+
+
+def get_named_connection(name):
+    """Read exactly one fresh named record without creating or repairing anything."""
+    try:
+        with open(SESSIONS_FILE, "r", encoding="utf-8") as handle:
+            store = json.load(handle)
+    except FileNotFoundError:
+        raise NamedSessionError("no_session") from None
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        raise NamedSessionError("session_config_error") from None
+    if not isinstance(store, dict) or not isinstance(store.get("profiles"), dict):
+        raise NamedSessionError("session_config_error")
+    profiles = store["profiles"]
+    if name not in profiles:
+        raise NamedSessionError("no_session")
+    profile = profiles[name]
+    if not isinstance(profile, dict):
+        raise NamedSessionError("session_config_error")
+    url, token = profile.get("url"), profile.get("token")
+    if (not _valid_base_url(url) or not isinstance(token, str) or not token.strip()
+            or any(not char.isprintable() or ord(char) > 255 for char in token)):
+        raise NamedSessionError("session_config_error")
+    return url, token
 
 
 def load_agent_token():

@@ -1,4 +1,32 @@
-# remotectl — 双角色远程命令协助工具
+# remotectl — Windows 远程协助与 MCP
+
+## 当前能力与边界
+
+本仓库提供开发中的 Windows 桌面程序和控制端 MCP。局域网模式目前只允许查询状态。右键“请求控制”发起配对，获准后只能使用 `remote_health`。文件编辑、构建、调试和键鼠操作尚未通过这条通道开放。下文原有跨网络命令服务的能力和授权方式单独适用。
+
+## 启动局域网桌面
+
+开发验证环境为 Windows x64、Python 3.13。在项目根目录用 PowerShell 执行
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-lan.txt -r requirements-mcp.txt
+.\.venv\Scripts\python.exe -m remotectl desktop
+```
+
+仅在双方同意的隔离测试环境使用。两端选择局域网和可互访的私网接口，按需启用共享与发现。A 右键 B 请求连接，也可手动填地址。双方核对完整指纹和配对码，B 确认方向与权限后批准。A 使用新建的临时会话名配置 MCP 客户端的标准输入输出进程，例如
+
+```powershell
+.\.venv\Scripts\python.exe -m remotectl mcp --profile demo-b --lan
+```
+
+关闭发现仍可能保留监听。结束时在 B 停止共享，若提示未确认则重试，确认旧会话无法再次查询。详细说明见[开发与验收](docs/development.md)。
+
+## 安装包与版本
+
+当前为源码审查版本，双机试用与正式发布尚待验收。便携桌面包不包含 Codex 或 MCP。参见[版本与发布约定](docs/release-versioning.md)。
+
+## 原有跨网络模式
 
 一个程序，两种角色：
 

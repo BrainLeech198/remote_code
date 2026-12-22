@@ -16,6 +16,12 @@ token.txt
 session.json
 *.log
 .env
+/.local-review/
+/.workbuddy/
+sessions.json
+*.pem
+*.key
+*.pfx
 
 # External binaries (download at runtime)
 cloudflared.exe

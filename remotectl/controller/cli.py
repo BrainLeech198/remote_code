@@ -205,7 +205,69 @@ def _api_handler(args):
     return run_api(args)
 
 
+class _McpProfile(argparse.Action):
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error("--profile must be specified exactly once")
+        if not value.strip():
+            parser.error("--profile must not be blank")
+        setattr(namespace, self.dest, value)
+
+
+def _mcp_handler(args):
+    import sys
+
+    try:
+        from .mcp_server.server import run_mcp
+    except ModuleNotFoundError as error:
+        if error.name != "mcp":
+            raise
+        executable = sys.executable.replace("'", "''")
+        print(f"Install MCP with this Python: & '{executable}' -m pip install "
+              "-r requirements-mcp.txt", file=sys.stderr)
+        return 1
+
+    try:
+        if getattr(args, "lan", False):
+            run_mcp(args.profile, True)
+        else:
+            run_mcp(args.profile)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def register_controller(subparsers, common):
+    mcp_parser = subparsers.add_parser(
+        "mcp", allow_abbrev=False, help="Start the controller MCP server over stdio")
+    mcp_parser.add_argument("--profile", required=True, action=_McpProfile,
+                            help="Fixed profile name")
+    mcp_parser.add_argument("--lan", action="store_true", help="Use an explicit temporary LAN session")
+    mcp_parser.set_defaults(func=_mcp_handler)
+
+    def report_mcp_error(message):
+        # argparse can include the supplied value in malformed option errors.
+        safe_messages = {
+            "--profile must be specified exactly once",
+            "--profile must not be blank",
+            "unrecognized arguments for mcp",
+        }
+        if message not in safe_messages:
+            message = "invalid mcp arguments; use mcp --help for usage"
+        argparse.ArgumentParser.error(mcp_parser, message)
+
+    mcp_parser.error = report_mcp_error
+    parse_mcp_args = mcp_parser.parse_known_args
+
+    def parse_mcp_known_args(args=None, namespace=None):
+        parsed, extras = parse_mcp_args(args, namespace)
+        if extras:
+            # The parent parser would otherwise echo unknown values in its error.
+            mcp_parser.error("unrecognized arguments for mcp")
+        return parsed, extras
+
+    mcp_parser.parse_known_args = parse_mcp_known_args
+
     subparsers.add_parser("manifest", parents=[common],
                           help="输出完整动作 schema（本地，无需连接）"
                           ).set_defaults(func=_manifest_handler)
