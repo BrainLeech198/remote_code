@@ -1,20 +1,20 @@
 [Setup]
 AppId=BrainLeech198.RemoteCode
 AppName=Remote Code
-AppVersion=0.1.0
+AppVersion={#RemoteCodeVersion}
 DefaultDirName={localappdata}\Programs\Remote Code
 DefaultGroupName=Remote Code
 PrivilegesRequired=lowest
 OutputDir=..\..\dist\RemoteCode-setup
-OutputBaseFilename=Remote-Code-Setup-Codex
+OutputBaseFilename=Remote-Code-Setup-{#RemoteCodeVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 
 [Files]
-Source: "..\..\dist\RemoteCode-setup-codex\RemoteCtl\*"; DestDir: "{app}\RemoteCtl"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "..\..\dist\RemoteCode-bundle\RemoteCode-MCP\*"; DestDir: "{app}\RemoteCode-MCP"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\..\dist\RemoteCode\RemoteCtl\*"; DestDir: "{app}\RemoteCtl"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\..\dist\RemoteCode\RemoteCode-MCP\*"; DestDir: "{app}\RemoteCode-MCP"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\..\docs\QUICKSTART.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

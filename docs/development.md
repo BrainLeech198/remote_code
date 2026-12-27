@@ -23,6 +23,10 @@ B 可暂停、恢复或结束协助。读取范围不跟随路径链接越界，
 
 ## 本地验证
 
+### 单机实测连续操作
+
+在空闲、已解锁的 Windows 测试桌面执行 `.\.venv\Scripts\python.exe -B -m tests.desktop_loopback`。测试启动一个独立的 MCP stdio 进程，通过临时 TLS 会话访问 127.0.0.1，运行 PowerShell 并启动系统工具，验证返回码、标准输出和错误输出。它会在内存中读取真实主屏截图、移动鼠标、点击专用输入框、输入中文和退格，并验证撤销后截图被拒。测试期间请勿切换窗口。普通 unittest 不会运行该交互测试。
+
 ### 运行已登记的项目任务
 
 B 批准配对后点「登记项目任务」，选择工作目录，设置名称和 shell，并确认完整命令。每个会话登记一个任务，重新登记会替换旧任务。A 先调用 `remote_project_task` 查看名称，再调用 `remote_run_project_task` 并传该名称。可在临时项目里先用 CMD 的 `type marker.txt` 或 PowerShell 的 `Get-Content marker.txt` 验收相对路径。返回退出码、标准输出和标准错误，每个输出最多返回 4 KiB。
@@ -51,4 +55,17 @@ B 在完成 LAN 配对后选择「登记应用诊断」，输入应用显示名�
 
 ## 打包
 
-使用新的空输出目录，在独立的 Python 3.13 x64 构建环境安装 `requirements-lan-build.txt`，执行 `python -m PyInstaller --workpath build/desktop --distpath dist/desktop packaging/lan/RemoteCtl-Desktop.spec`。保留整个 RemoteCtl 目录。旧版仅被控端构建见 [Agent 说明](../packaging/lan/README.md)。本地打包与解压启动不代表双机验证完成。
+在 Python 3.13 x64 构建环境使用空输出目录，执行以下命令。
+
+```powershell
+python -m pip install -r requirements-lan-build.txt -r requirements-mcp.txt
+python -m PyInstaller --workpath build/desktop --distpath dist/RemoteCode packaging/lan/RemoteCtl-Desktop.spec
+python -m PyInstaller --workpath build/mcp --distpath dist/RemoteCode packaging/lan/RemoteCode-MCP.spec
+Copy-Item docs/QUICKSTART.md dist/RemoteCode/QUICKSTART.md
+$version = python -c "from remotectl import __version__; print(__version__)"
+$zip = "dist/RemoteCtl-$version-windows-x64.zip"
+Compress-Archive -Path dist/RemoteCode -DestinationPath $zip
+"$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
+```
+
+保留 RemoteCtl 和 RemoteCode-MCP 两个同级目录。安装版用 Inno Setup 编译，版本从 Python 包读取。在同一 PowerShell 窗口执行 `ISCC.exe "/DRemoteCodeVersion=$version" packaging/lan/Remote-Code-Setup.iss`。旧版仅被控端构建见 [Agent 说明](../packaging/lan/README.md)。本地打包与解压启动不代表双机验证完成。
