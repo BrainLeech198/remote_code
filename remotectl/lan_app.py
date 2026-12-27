@@ -1,7 +1,18 @@
 """Unified desktop entry for LAN and existing cross-network tools."""
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+import secrets
+import time
+from tkinter import ttk, messagebox, simpledialog, filedialog
+from tkinter.scrolledtext import ScrolledText
+
+from .agent.shared_file import SharedFile
+from .agent.project_task import ProjectTask
+from .agent.project_readonly import ProjectReadOnly
+from .setup_help import open_setup_help
+from .codex_setup import connect_codex
+from pathlib import Path
+from .agent.test_window import render, screenshot, WIDTH, HEIGHT
 
 from .agent.lan import Service
 from .controller.lan import Controller
@@ -19,18 +30,19 @@ class PairDialog:
         frame = ttk.Frame(self.window, padding=16)
         frame.pack(fill="both", expand=True)
         self.status = tk.StringVar(value="请与对方现场核对完整指纹")
-        self.alias = tk.StringVar(value=display_name + "-LAN")
+        self.alias = tk.StringVar(value="LAN-" + secrets.token_hex(6))
         ttk.Label(frame, text=f"目标 {ip}:{port}").pack(anchor="w")
         ttk.Label(frame, text="证书 SHA-256").pack(anchor="w", pady=(10, 0))
         self.digest = tk.StringVar()
         ttk.Label(frame, textvariable=self.digest, wraplength=440).pack(anchor="w")
-        ttk.Label(frame, text="本机临时会话名").pack(anchor="w", pady=(10, 0))
-        ttk.Entry(frame, textvariable=self.alias).pack(fill="x")
         self.confirmed = tk.BooleanVar(value=False)
         ttk.Checkbutton(frame, text="已与对方核对完整指纹", variable=self.confirmed).pack(anchor="w")
         ttk.Label(frame, textvariable=self.status, wraplength=440).pack(anchor="w", pady=8)
         self.button = ttk.Button(frame, text="申请控制", command=self.begin)
         self.button.pack(fill="x")
+        self.codex_button = ttk.Button(frame, text="接入 Codex", state="disabled",
+                                       command=lambda: connect_codex(self.window, self.session_name))
+        self.codex_button.pack(fill="x")
         ttk.Button(frame, text="关闭", command=self.close).pack(fill="x")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         try:
@@ -65,7 +77,8 @@ class PairDialog:
             if state == "pending":
                 self.timer = self.window.after(1500, self.poll)
             elif state == "已保存":
-                self.status.set("已连接，仅查询电脑状态。会话名 " + self.session_name)
+                self.status.set("已连接。点击「接入 Codex」后即可在 Codex 使用此次授权。")
+                self.codex_button.configure(state="normal")
             else:
                 self.status.set("申请已拒绝或失效")
         except (OSError, ValueError):
@@ -93,6 +106,7 @@ class LanPage:
         self.requested = False
         self.bound_ip = None
         self.closing = False
+        self.project_history = []
         ttk.Label(self.frame, text="局域网", font=("", 16)).pack(anchor="w")
         ttk.Label(self.frame, text="选择私网接口与本机显示名。设备名称仅供定位。").pack(anchor="w")
         self.nic = ttk.Combobox(self.frame, textvariable=self.ip, state="readonly")
@@ -114,16 +128,52 @@ class LanPage:
         ttk.Label(self.frame, text="本机证书指纹").pack(anchor="w")
         self.fingerprint = tk.StringVar(value="共享启动后显示")
         ttk.Label(self.frame, textvariable=self.fingerprint, wraplength=640).pack(anchor="w")
-        ttk.Label(self.frame, text="待批准请求 · 仅查询电脑状态").pack(anchor="w", pady=(8, 0))
+        ttk.Label(self.frame, text="待批准请求 · 默认仅查询电脑状态；连续远程操作需单独批准").pack(anchor="w", pady=(8, 0))
         self.pending = ttk.Combobox(self.frame, state="readonly")
         self.pending.pack(fill="x")
-        ttk.Label(self.frame, text="输入对方显示的六位核对码").pack(anchor="w")
-        self.code = tk.StringVar()
-        ttk.Entry(self.frame, textvariable=self.code).pack(fill="x")
+        ttk.Label(self.frame, text="核对六位码后选择权限。远程命令按本机账号权限运行；归位、转电机和烧录仍需现场确认。").pack(anchor="w", pady=(2, 0))
+        self.pending_requests = {}
+        control_buttons = ttk.Frame(self.frame)
+        control_buttons.pack(fill="x")
+        ttk.Button(control_buttons, text="允许（仅查询）", command=lambda: self.decide(True)).pack(side="left")
+        ttk.Button(control_buttons, text="允许连续远程操作", command=self.allow_remote_control).pack(side="left", padx=4)
+        self.stop_control_button = ttk.Button(control_buttons, text="停止远程操作",
+                                              command=self.stop_remote_control, state="disabled")
+        self.stop_control_button.pack(side="left")
+        ttk.Button(control_buttons, text="拒绝", command=lambda: self.decide(False)).pack(side="left", padx=4)
+        self.remote_control_status = tk.StringVar(value="连续远程操作：未授权")
+        ttk.Label(self.frame, textvariable=self.remote_control_status).pack(anchor="w")
         approvals = ttk.Frame(self.frame)
         approvals.pack(fill="x")
-        ttk.Button(approvals, text="允许", command=lambda: self.decide(True)).pack(side="left")
-        ttk.Button(approvals, text="拒绝", command=lambda: self.decide(False)).pack(side="left")
+        ttk.Button(approvals, text="分享单个文件", command=self.share_file).pack(side="left", padx=6)
+        ttk.Button(approvals, text="结束文件分享", command=self.unshare_file).pack(side="left")
+        self.review = ttk.Button(approvals, text="暂无修改", command=self.review_file)
+        self.review.pack(side="left", padx=6)
+        self.file_label = ttk.Label(self.frame)
+        self.file_label.pack(anchor="w")
+        diagnostics = ttk.Frame(self.frame)
+        diagnostics.pack(fill="x")
+        ttk.Button(diagnostics, text="登记应用诊断", command=self.register_app).pack(side="left")
+        ttk.Button(diagnostics, text="取消诊断", command=self.unregister_app).pack(side="left")
+        self.app_label = ttk.Label(diagnostics, text="未登记应用")
+        self.app_label.pack(side="left", padx=8)
+        ttk.Button(diagnostics, text="开启远程点击测试", command=self.open_control_test).pack(side="left")
+        commands = ttk.Frame(self.frame)
+        commands.pack(fill="x")
+        ttk.Button(commands, text="允许命令自检", command=self.enable_shell_checks).pack(side="left")
+        ttk.Button(commands, text="撤销命令自检", command=self.disable_shell_checks).pack(side="left")
+        ttk.Button(commands, text="登记项目任务", command=self.register_project_task).pack(side="left")
+        ttk.Button(commands, text="撤销项目任务", command=self.remove_project_task).pack(side="left")
+        project_controls = ttk.Frame(self.frame)
+        project_controls.pack(fill="x", pady=(6, 0))
+        ttk.Button(project_controls, text="开启开发只读协助", command=self.enable_project_access).pack(side="left")
+        ttk.Button(project_controls, text="暂停协助", command=lambda: self.pause_project_access(True)).pack(side="left", padx=4)
+        ttk.Button(project_controls, text="恢复协助", command=lambda: self.pause_project_access(False)).pack(side="left")
+        ttk.Button(project_controls, text="结束协助", command=self.end_project_access).pack(side="left", padx=4)
+        self.project_label = tk.StringVar(value="未开启开发只读协助")
+        ttk.Label(self.frame, textvariable=self.project_label, wraplength=640).pack(anchor="w")
+        self.project_audit = tk.StringVar(value="")
+        ttk.Label(self.frame, textvariable=self.project_audit, wraplength=640).pack(anchor="w")
         ttk.Label(self.frame, text="附近设备").pack(anchor="w", pady=(8, 0))
         self.tree = ttk.Treeview(self.frame, columns=("name", "address"), show="headings", height=5)
         self.tree.heading("name", text="显示名")
@@ -146,7 +196,10 @@ class LanPage:
             return
         self.interfaces = lan.interfaces()
         self.nic["values"] = [f"{name} | {ip}" for name, ip in self.interfaces]
-        self.ip.set("")
+        if len(self.interfaces) == 1:
+            self.nic.current(0)
+        else:
+            self.ip.set("")
 
     def selected_interface(self):
         index = self.nic.current()
@@ -217,6 +270,8 @@ class LanPage:
         update(self.status, "正在停止共享")
         errors = []
         server, thread = self.service.server, self.service.thread
+        if server and server.pairing.project_access:
+            self.project_history = server.pairing.project_access.audit()
         saved = (server, thread, self.service.der, self.service.binding)
         try:
             self.service.stop()
@@ -244,15 +299,330 @@ class LanPage:
                else "共享已停止，授权已撤销")
         return True
 
-    def decide(self, allow):
+    def allow_remote_control(self):
+        if not messagebox.askyesno(
+                "允许连续远程操作",
+                "授权后，对方可在本次会话内连续执行命令、查看屏幕、点击和输入键盘。\n"
+                "命令以本机 Windows 账号权限运行。归位、转电机和烧录仍由你现场确认。\n\n"
+                "允许最长 1 小时，或直到你点“停止远程操作 / 停止共享”。"):
+            return
+        self.decide(True, remote_control=True)
+
+    def decide(self, allow, remote_control=False):
         try:
             if not self.service.server or not self.pending.get():
                 raise ValueError("请选择请求")
-            ident = self.pending_ids[self.pending.current()]
-            self.service.server.pairing.decide(ident, self.code.get(), allow)
-            self.code.set("")
-        except (ValueError, IndexError) as exc:
+            request = self.pending_requests.get(self.pending.get())
+            if request is None:
+                raise ValueError("请求已更新，请重新选择")
+            server, ident, code = request
+            if server is not self.service.server:
+                raise ValueError("共享已更新，请重新选择")
+            server.pairing.decide(ident, code, allow, remote_control=remote_control)
+            self.pending.set("")
+        except ValueError as exc:
             messagebox.showerror("配对", str(exc))
+
+    def stop_remote_control(self):
+        server = self.service.server
+        pairing = server.pairing if server else None
+        if not pairing or not pairing.remote_control:
+            return
+        pairing.stop_remote_control()
+        self.status.set("连续远程操作已停止；配对会话仍可查询状态")
+
+    def share_file(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            return messagebox.showinfo("分享", "请先在本机批准配对")
+        path = filedialog.askopenfilename(title="选择分享给当前会话的 UTF-8 文件（最大 32 KiB）")
+        if not path or not messagebox.askyesno("确认分享", f"允许当前配对方读取以下文件并提出修改？\n{path}\n将替换原分享及待审建议。"):
+            return
+        try:
+            shared = SharedFile(path)
+            with server.pairing.lock:
+                if server is not self.service.server or not server.pairing.authorized(server.pairing.token):
+                    raise ValueError()
+                server.pairing.shared_file = shared
+        except (OSError, ValueError):
+            messagebox.showerror("分享失败", "请检查会话和文件。仅支持 32 KiB 以内 UTF-8 文本。")
+
+    def unshare_file(self):
+        if self.service.server:
+            pairing = self.service.server.pairing
+            with pairing.lock:
+                pairing.shared_file = None
+
+    def review_file(self):
+        if not self.service.server:
+            return
+        pairing = self.service.server.pairing
+        shared = pairing.shared_file
+        if not shared or shared.pending is None:
+            return
+        proposal = shared.pending
+        dialog = tk.Toplevel(self.frame)
+        dialog.title("审阅修改 · " + str(shared.path))
+        buttons = ttk.Frame(dialog)
+        buttons.pack(fill="x")
+        view = ScrolledText(dialog, wrap="none")
+        view.pack(fill="both", expand=True)
+        view.insert("1.0", shared.diff())
+        view.configure(state="disabled")
+
+        def decide_edit(apply):
+            dialog.destroy()
+            try:
+                with pairing.lock:
+                    if (not pairing.authorized(pairing.token) or pairing.shared_file is not shared
+                            or shared.pending is not proposal):
+                        raise ValueError()
+                    if apply:
+                        shared.apply()
+                    else:
+                        shared.pending = None
+            except (OSError, ValueError):
+                messagebox.showerror("无法处理", "请检查授权和文件变化，必要时重新分享。")
+
+        ttk.Button(buttons, text="应用到原文件", command=lambda: decide_edit(True)).pack(side="left")
+        ttk.Button(buttons, text="拒绝", command=lambda: decide_edit(False)).pack(side="left")
+
+    def register_app(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            return messagebox.showinfo("应用诊断", "请先在本机批准配对")
+        name = simpledialog.askstring("应用诊断", "输入应用显示名（当前配对方可见）", parent=self.frame)
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        if len(name) > 64 or not name.isprintable():
+            return messagebox.showerror("应用诊断", "请输入 1 至 64 个可显示字符")
+        port = simpledialog.askinteger(
+            "应用诊断", "允许当前配对方查看这个应用的健康状态。请输入本机 /api/health 的端口。",
+            minvalue=1, maxvalue=65535, parent=self.frame)
+        if port is None:
+            return
+        with server.pairing.lock:
+            if server is self.service.server and server.pairing.authorized(server.pairing.token):
+                server.pairing.diagnostic_app = (name, port)
+
+    def unregister_app(self):
+        if self.service.server:
+            pairing = self.service.server.pairing
+            with pairing.lock:
+                pairing.diagnostic_app = None
+
+    def register_project_task(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            return messagebox.showinfo("项目任务", "请先批准配对")
+        directory = filedialog.askdirectory(parent=self.frame, title="选择任务工作目录", mustexist=True)
+        if not directory:
+            return
+        name = simpledialog.askstring("项目任务", "输入任务名称（最多 40 字）", parent=self.frame)
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        if len(name) > 40 or not name.isprintable():
+            return messagebox.showerror("项目任务", "任务名称需要 1 至 40 个可显示字符")
+        use_powershell = messagebox.askyesnocancel(
+            "项目任务", "选择命令环境。是 = PowerShell，否 = CMD。", parent=self.frame)
+        if use_powershell is None:
+            return
+        shell = "powershell" if use_powershell else "cmd"
+        command = simpledialog.askstring("项目任务", f"输入本机确认的 {shell} 命令（单行）", parent=self.frame)
+        if not command or not command.strip():
+            return
+        if len(command) > 1024 or not command.isprintable():
+            return messagebox.showerror("项目任务", "命令需要是 1024 字符以内的单行文本")
+        try:
+            directory = Path(directory).resolve(strict=True)
+        except OSError:
+            return messagebox.showerror("项目任务", "工作目录不可用")
+        if not messagebox.askyesno(
+            "允许项目任务",
+            f"允许当前会话重复执行以下任务？\n\n{name} ({shell})\n{directory}\n{command}\n\n"
+            "命令以当前 Windows 用户权限运行，工作目录不限制命令的文件访问。",
+            parent=self.frame,
+        ):
+            return
+        pairing = server.pairing
+        with pairing.lock:
+            if server is self.service.server and pairing.authorized(pairing.token):
+                pairing.project_task = ProjectTask(name, directory, shell, command)
+                self.status.set("已登记项目任务 · " + name)
+
+    def remove_project_task(self):
+        if self.service.server:
+            pairing = self.service.server.pairing
+            with pairing.lock:
+                pairing.project_task = None
+                self.status.set("已撤销项目任务")
+
+    def enable_shell_checks(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            return messagebox.showinfo("命令自检", "请先批准配对")
+        if not messagebox.askyesno("命令自检", "允许当前协助方运行 CMD、PowerShell 和 Git Bash 的固定版本查询？"):
+            return
+        with server.pairing.lock:
+            if server is self.service.server and server.pairing.authorized(server.pairing.token):
+                server.pairing.shell_checks = object()
+                self.status.set("已允许当前会话运行命令自检")
+
+    def disable_shell_checks(self):
+        if self.service.server:
+            pairing = self.service.server.pairing
+            with pairing.lock:
+                pairing.shell_checks = None
+            self.status.set("已撤销当前会话的命令自检")
+
+    def enable_project_access(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            messagebox.showerror("开发协助", "请先完成并批准本次 LAN 配对")
+            return
+        pairing = server.pairing
+        if pairing.project_access is not None:
+            messagebox.showerror("开发协助", "请先结束当前项目协助")
+            return
+        directory = filedialog.askdirectory(title="选择只读共享的项目目录", mustexist=True)
+        if not directory:
+            return
+        try:
+            grant = ProjectReadOnly(directory)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("开发协助", f"无法授权该目录：{exc}")
+            return
+        remaining = max(0, int(pairing.expires - time.time()))
+        app = None
+        if messagebox.askyesno(
+            "应用健康诊断",
+            "是否同时授权查询一体机本机上的指定应用健康接口？\n"
+            "只向 127.0.0.1 发送固定 GET /api/health 请求。"
+        ):
+            app_name = simpledialog.askstring("应用健康诊断", "应用显示名（最多 64 字）")
+            app_port = simpledialog.askinteger("应用健康诊断", "一体机本地健康端口",
+                                               minvalue=1, maxvalue=65535)
+            if not app_name or len(app_name) > 64 or not app_name.isprintable() or app_port is None:
+                grant.close()
+                return
+            app = (app_name, app_port)
+            grant.diagnostic_app = app
+        consent = (f"协助方：{pairing.partner_name or '已配对设备'}\n"
+                   f"项目：{grant.root}\n"
+                   "权限：浏览项目、读取 UTF-8 文本尾部、固定 shell 版本检查、查看最近操作记录\n"
+                   "默认排除 Git/虚拟环境/凭据目录、密钥和 .env 文件\n"
+                   f"应用健康检查：{app[0] if app else '不包含'}\n"
+                   f"有效期：不超过当前 LAN 会话剩余 {remaining} 秒\n"
+                   "不允许写入、自定义命令或操作硬件。现在授权吗？")
+        if not messagebox.askyesno("确认开发只读协助", consent):
+            grant.close()
+            return
+        with pairing.lock:
+            if not pairing.authorized(pairing.token) or pairing.project_access is not None:
+                grant.close()
+                messagebox.showerror("开发协助", "配对状态已变化，请重新检查后再授权")
+                return
+            # All grant operations and the final HTTP response write share the
+            # pairing lock, giving pause an explicit response commit order.
+            grant.lock = pairing.lock
+            pairing.project_access = grant
+            grant._record("grant", ".", "approved")
+
+    def pause_project_access(self, paused):
+        pairing = self.service.server.pairing if self.service.server else None
+        if pairing is None or pairing.project_access is None:
+            return
+        # The same lock covers the final response write in Handler: a pause
+        # takes effect after an already committed response, before the next.
+        with pairing.lock:
+            if pairing.project_access is not None:
+                pairing.project_access.set_paused(paused)
+
+    def end_project_access(self):
+        pairing = self.service.server.pairing if self.service.server else None
+        if pairing is None or pairing.project_access is None:
+            return
+        with pairing.lock:
+            grant = pairing.project_access
+            if grant:
+                grant._record("end", ".", "revoked")
+                self.project_history = grant.audit()
+                grant.close()
+            pairing.project_access = None
+
+    def open_control_test(self):
+        server = self.service.server
+        if not server or not server.pairing.authorized(server.pairing.token):
+            return messagebox.showinfo("远程点击测试", "请先批准配对")
+        pairing = server.pairing
+        if pairing.test_window is not None:
+            return
+        win = tk.Toplevel(self.frame)
+        win.title("Remote Code · 可远程点击的测试窗口")
+        win.resizable(False, False)
+        ttk.Label(win, text="点下方计数按钮。关闭本窗口即可撤销点击权限。").pack()
+        canvas = tk.Canvas(win, width=WIDTH, height=HEIGHT, highlightthickness=0, bg="#f1f5f9")
+        canvas.pack()
+        image = tk.PhotoImage(master=win, width=WIDTH, height=HEIGHT)
+        canvas.create_image(0, 0, image=image, anchor="nw")
+        render(image, 0)
+        count = 0
+        frame_id = None
+
+        def clicked(event):
+            nonlocal count, frame_id
+            if 65 <= event.x < 255 and 55 <= event.y < 120:
+                count += 1
+                frame_id = None
+                render(image, count)
+
+        canvas.bind("<Button-1>", clicked)
+
+        def operate(data):
+            nonlocal frame_id
+            if not win.winfo_viewable() or canvas.winfo_width() != WIDTH or canvas.winfo_height() != HEIGHT:
+                raise ValueError()
+            if not data:
+                png = screenshot(image)
+                frame_id = secrets.token_hex(12)
+                return {"png": png, "frame": frame_id, "width": WIDTH, "height": HEIGHT}
+            if (set(data) != {"x", "y", "frame"} or not frame_id or data["frame"] != frame_id
+                    or type(data["x"]) is not int or type(data["y"]) is not int
+                    or not 0 <= data["x"] < WIDTH or not 0 <= data["y"] < HEIGHT):
+                raise ValueError()
+            frame_id = None
+            canvas.event_generate("<Button-1>", x=data["x"], y=data["y"], when="now")
+            return {"click_count": count}
+
+        def close():
+            with pairing.lock:
+                if pairing.test_window is operate:
+                    pairing.test_window = None
+            win.destroy()
+
+        def poll():
+            with pairing.lock:
+                if pairing.test_window is not operate or not pairing.authorized(pairing.token):
+                    close()
+                    return
+                job = pairing.window_request
+                if job:
+                    token, target, data, future = job
+                    if not future.done():
+                        try:
+                            if target is not operate or not pairing.authorized(token):
+                                raise ValueError()
+                            future.set_result(operate(data))
+                        except (ValueError, OSError, tk.TclError):
+                            future.set_exception(ValueError())
+            win.after(50, poll)
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        with pairing.lock:
+            pairing.test_window = operate
+        win.after(50, poll)
 
     def tick(self):
         if self.closing:
@@ -269,9 +639,50 @@ class LanPage:
             self.discovery.stop()
             self.discover.set(False)
             self.status.set("接口已变化，发现已停止")
+        pairing = self.service.server.pairing if self.service.server else None
+        control_active = bool(pairing and pairing.authorized(pairing.token)
+                              and pairing.remote_control)
+        if control_active:
+            remaining = max(0, int(pairing.expires - time.time()))
+            self.remote_control_status.set(
+                f"连续远程操作：已授权 · {pairing.partner_name or '已配对设备'} · 剩余 {remaining} 秒")
+        else:
+            self.remote_control_status.set("连续远程操作：未授权或已停止")
+        self.stop_control_button.configure(state="normal" if control_active else "disabled")
+        app = pairing.diagnostic_app if pairing and pairing.authorized(pairing.token) else None
+        self.app_label.configure(text="诊断已共享 · " + app[0] if app else "未登记应用")
+        shared = pairing.shared_file if pairing and pairing.authorized(pairing.token) else None
+        self.file_label.configure(text="正在分享快照 · " + shared.path.name if shared else "未分享文件")
+        pending = shared and shared.pending is not None
+        self.review.configure(text="审阅修改" if pending else "暂无修改",
+                              state="normal" if pending else "disabled")
+        grant = pairing.project_access if pairing and pairing.authorized(pairing.token) else None
+        if grant:
+            self.project_history = grant.audit()
+            remaining = max(0, int(pairing.expires - time.time()))
+            self.project_label.set(
+                f"开发只读协助 · {pairing.partner_name or '已配对设备'} · "
+                f"{grant.root.name} · {'已暂停' if grant.paused else '进行中'} · "
+                f"剩余 {remaining} 秒"
+            )
+            self.project_audit.set("最近操作 · " + "；".join(
+                f"{event['action']} {event['target']} {event['result']}"
+                for event in grant.audit()[-5:]
+            ))
+        else:
+            ended = bool(self.project_history or (pairing and pairing.project_access_history))
+            history = self.project_history or (pairing.project_access_history if pairing else [])
+            self.project_label.set("未开启开发只读协助" if not ended else "开发只读协助已结束或会话已撤销")
+            self.project_audit.set("最近操作 · " + "；".join(
+                f"{event['action']} {event['target']} {event['result']}"
+                for event in history[-5:]
+            ) if ended else "")
         details = self.service.server.pairing.details() if self.service.server else []
-        self.pending_ids = [ident for ident, _, _ in details]
-        values = [f"{name} → {self.name.get()} | 仅查询状态 | {code}" for _, code, name in details]
+        self.pending_requests = {
+            f"{name} → {self.name.get()} | 仅查询状态 | {code}   ({ident[:8]})":
+            (self.service.server, ident, code) for ident, code, name in details
+        }
+        values = list(self.pending_requests)
         previous = self.pending.get()
         self.pending["values"] = values
         if previous not in values:
@@ -361,7 +772,7 @@ class LanPage:
 
 def run_gui():
     root = tk.Tk()
-    root.title("RemoteCtl")
+    root.title("Remote Code")
     root.geometry("720x800")
     root.minsize(650, 680)
     container = ttk.Frame(root)
@@ -379,9 +790,11 @@ def run_gui():
             child.destroy()
         frame = ttk.Frame(container, padding=24)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="RemoteCtl", font=("", 20)).pack(anchor="w", pady=16)
+        ttk.Label(frame, text="Remote Code", font=("", 20)).pack(anchor="w", pady=16)
         ttk.Button(frame, text="局域网", command=local).pack(fill="x", pady=6)
         ttk.Button(frame, text="跨网络连接", command=cross).pack(fill="x", pady=6)
+        ttk.Button(frame, text="使用说明 / Codex 接入",
+                   command=lambda: open_setup_help(root)).pack(fill="x", pady=6)
 
     def local():
         nonlocal page

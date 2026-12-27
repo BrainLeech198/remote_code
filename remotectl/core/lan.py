@@ -115,12 +115,27 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
             headers["X-LAN-Session"] = token
         conn.request("POST", path, body, headers)
         response = conn.getresponse()
-        data = response.read(65537)
-        if response.status != 200 or len(data) > 65536:
-            raise ValueError("请求被拒绝")
-        return json.loads(data)
+        limit = (8 * 1024 * 1024 if path == "/lan/remote-control" else
+                 (524288 if path == "/lan/test-window" else
+                  (262144 if path == "/lan/file" else 65536)))
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("响应超限")
+        value = json.loads(data)
+        if response.status != 200:
+            code = value.get("error_code") if isinstance(value, dict) else None
+            if not isinstance(code, str) or len(code) > 40:
+                code = "remote_error"
+            raise LanRequestError(code)
+        return value
     finally:
         conn.close()
+
+
+class LanRequestError(ValueError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
 
 
 class _Blob(ctypes.Structure):

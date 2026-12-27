@@ -10,12 +10,32 @@ import threading
 import time
 
 from ..core import lan
+from .app_status import probe
+from .command_check import CHECKS, run_check
+from .project_readonly import ProjectReadError, ProjectReadOnly
+from . import remote_control
+from concurrent.futures import Future, TimeoutError
 
 
 class Pairing:
     def __init__(self):
         self.lock = threading.RLock()
         self.pending = {}
+        self.shared_file = None
+        self.diagnostic_app = None
+        self.shell_checks = None
+        self.project_task = None
+        self.project_access = None
+        self.project_access_history = []
+        self.partner_name = None
+        self.shell_slot = threading.Lock()
+        self.test_window = None
+        self.window_request = None
+        self.remote_control = False
+        self.screen_frame = None
+        self.active_commands = set()
+        self.control_slot = threading.Lock()
+        self.probe_slot = threading.Lock()
         self.token = None
         self.expires = 0
         self.active = True
@@ -26,8 +46,30 @@ class Pairing:
         self.pending = {k: v for k, v in self.pending.items() if v["expires"] > now}
         self.attempts = [t for t in self.attempts if now - t < 60]
 
+    def _expire_session(self):
+        if self.token and time.time() >= self.expires:
+            self.stop_remote_control()
+            if self.project_access is not None:
+                self.project_access._record("end", ".", "expired")
+                self.project_access_history = self.project_access.audit()
+                self.project_access.close()
+            self.project_access = None
+            self.token = None
+            self.expires = 0
+            self.partner_name = None
+            self.shared_file = None
+            self.diagnostic_app = None
+            self.shell_checks = None
+            self.project_task = None
+            self.test_window = None
+            self.screen_frame = None
+            self.pending.clear()
+            return True
+        return False
+
     def begin(self, display_name=None):
         with self.lock:
+            self._expire_session()
             self._prune()
             if not self.active or self.token or len(self.pending) >= 4 or len(self.attempts) >= 12:
                 raise ValueError("申请受限")
@@ -39,18 +81,23 @@ class Pairing:
                                    "display_name": display_name}
             return {"id": ident, "secret": secret, "code": code}
 
-    def decide(self, ident, code, allow):
+    def decide(self, ident, code, allow, remote_control=False):
         with self.lock:
+            self._expire_session()
             self._prune()
             item = self.pending.get(ident)
             if not self.active or self.token or not item or item["state"] != "pending":
                 raise ValueError("申请已失效")
             if not hmac.compare_digest(item["code"], code):
                 raise ValueError("核对码错误")
+            if type(remote_control) is not bool or (remote_control and not allow):
+                raise ValueError("远程操作授权无效")
             item["state"] = "approved" if allow else "rejected"
             if allow:
+                self.partner_name = item.get("display_name") or "未提供名称"
                 self.token = secrets.token_urlsafe(32)
                 self.expires = min(time.time() + 3600, self.expires or float("inf"))
+                self.remote_control = remote_control
                 for key, other in self.pending.items():
                     if key != ident:
                         other["state"] = "rejected"
@@ -72,14 +119,39 @@ class Pairing:
 
     def authorized(self, token):
         with self.lock:
+            self._expire_session()
             return bool(self.active and self.token and time.time() < self.expires
                         and hmac.compare_digest(self.token, token or ""))
 
     def revoke(self):
         with self.lock:
             self.active = False
+            self.stop_remote_control()
+            if self.project_access is not None:
+                self.project_access._record("end", ".", "session_revoked")
+                self.project_access_history = self.project_access.audit()
+                self.project_access.close()
+            self.shared_file = None
+            self.diagnostic_app = None
+            self.shell_checks = None
+            self.project_task = None
+            self.project_access = None
+            self.partner_name = None
+            self.test_window = None
             self.token = None
             self.pending.clear()
+
+    def stop_remote_control(self):
+        """Revoke desktop tools immediately while keeping the health session alive."""
+        with self.lock:
+            self.remote_control = False
+            self.screen_frame = None
+            for process in tuple(self.active_commands):
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                except OSError:
+                    pass
 
     def visible(self):
         with self.lock:
@@ -98,9 +170,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        project_grant = None
+        project_status_request = False
+        project_event_count = 0
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 2048 or self.headers.get("Transfer-Encoding"):
+            limit = (262144 if self.path == "/lan/file" else
+                     (4096 if self.path == "/lan/project-read" else
+                      (131072 if self.path == "/lan/remote-control" else 2048)))
+            if not 0 < size <= limit or self.headers.get("Transfer-Encoding"):
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -114,6 +192,134 @@ class Handler(BaseHTTPRequestHandler):
                 result = pairing.begin(name)
             elif self.path == "/lan/claim" and set(data) == {"id", "secret"}:
                 result = pairing.claim(data["id"], data["secret"])
+            elif self.path == "/lan/file":
+                with pairing.lock:
+                    if not pairing.authorized(self.headers.get("X-LAN-Session")) or not pairing.shared_file:
+                        raise ValueError()
+                    result = pairing.shared_file.request(data)
+            elif self.path == "/lan/test-window":
+                token = self.headers.get("X-LAN-Session")
+                with pairing.lock:
+                    if (not pairing.authorized(token) or pairing.test_window is None
+                            or pairing.window_request is not None):
+                        raise ValueError()
+                    future = Future()
+                    job = (token, pairing.test_window, data, future)
+                    pairing.window_request = job
+                try:
+                    result = future.result(timeout=3)
+                finally:
+                    with pairing.lock:
+                        if pairing.window_request is job:
+                            pairing.window_request = None
+                        future.cancel()
+            elif self.path == "/lan/remote-control":
+                token = self.headers.get("X-LAN-Session")
+                if not pairing.control_slot.acquire(blocking=False):
+                    raise remote_control.RemoteControlError("busy")
+                try:
+                    with pairing.lock:
+                        if not pairing.authorized(token) or not pairing.remote_control:
+                            raise remote_control.RemoteControlError("unauthorized")
+                    result = remote_control.execute(pairing, token, data)
+                    with pairing.lock:
+                        if not pairing.authorized(token) or not pairing.remote_control:
+                            raise remote_control.RemoteControlError("unauthorized")
+                finally:
+                    pairing.control_slot.release()
+            elif self.path == "/lan/project-task":
+                token = self.headers.get("X-LAN-Session")
+                with pairing.lock:
+                    task = pairing.project_task
+                    if task is None or not pairing.authorized(token):
+                        raise ValueError()
+                    if not data:
+                        result = {"name": task.name, "shell": task.shell}
+                    elif set(data) != {"name"} or data["name"] != task.name:
+                        raise ValueError()
+                if data:
+                    if pairing.shell_slot.acquire(blocking=False):
+                        try:
+                            result = task.run()
+                        finally:
+                            pairing.shell_slot.release()
+                    else:
+                        result = {"state": "busy"}
+                    with pairing.lock:
+                        if pairing.project_task is not task or not pairing.authorized(token):
+                            raise ValueError()
+            elif self.path == "/lan/project-read":
+                token = self.headers.get("X-LAN-Session")
+                with pairing.lock:
+                    project_grant = pairing.project_access
+                    if project_grant is None:
+                        raise ProjectReadError("unauthorized")
+                    expired = bool(pairing.token and time.time() >= pairing.expires)
+                    if not pairing.authorized(token):
+                        raise ProjectReadError("expired" if expired else "unauthorized")
+                    project_event_count = len(project_grant.events)
+                    if set(data) == {"action"} and data["action"] == "info":
+                        project_status_request = True
+                        result = project_grant.info()
+                        result["partner"] = pairing.partner_name or "paired device"
+                        result["expires_at"] = time.strftime(
+                            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(pairing.expires)
+                        )
+                    elif set(data) == {"action", "path", "offset", "limit"} and data["action"] == "list":
+                        result = project_grant.list(data["path"], data["offset"], data["limit"])
+                    elif set(data) == {"action", "path", "tail_bytes"} and data["action"] == "read":
+                        result = project_grant.read(data["path"], data["tail_bytes"])
+                    elif set(data) == {"action"} and data["action"] == "audit":
+                        project_status_request = True
+                        result = {"events": project_grant.audit()}
+                    elif set(data) == {"action"} and data["action"] == "app_status":
+                        result = project_grant.app_status()
+                    elif set(data) == {"action", "shell"} and data["action"] == "shell_check":
+                        shell = data["shell"]
+                        if not isinstance(shell, str) or shell not in CHECKS:
+                            raise ProjectReadError("invalid_path")
+                        if project_grant.paused:
+                            raise ProjectReadError("paused")
+                        result = run_check(shell)
+                        project_grant._record("shell_check", shell, result["state"])
+                    else:
+                        raise ValueError()
+            elif self.path == "/lan/shell-check" and set(data) == {"shell"}:
+                shell = data["shell"]
+                if not isinstance(shell, str) or shell not in CHECKS:
+                    raise ValueError()
+                token = self.headers.get("X-LAN-Session")
+                with pairing.lock:
+                    grant = pairing.shell_checks
+                    if grant is None or not pairing.authorized(token):
+                        raise ValueError()
+                if pairing.shell_slot.acquire(blocking=False):
+                    try:
+                        result = run_check(shell)
+                    finally:
+                        pairing.shell_slot.release()
+                else:
+                    result = {"state": "busy"}
+                with pairing.lock:
+                    if pairing.shell_checks is not grant or not pairing.authorized(token):
+                        raise ValueError()
+            elif self.path == "/lan/app-status" and not data:
+                token = self.headers.get("X-LAN-Session")
+                with pairing.lock:
+                    if not pairing.authorized(token) or pairing.diagnostic_app is None:
+                        raise ValueError()
+                    app = pairing.diagnostic_app
+                if pairing.probe_slot.acquire(blocking=False):
+                    try:
+                        state = probe(app[1])
+                    finally:
+                        pairing.probe_slot.release()
+                else:
+                    state = "busy"
+                with pairing.lock:
+                    if not pairing.authorized(token) or pairing.diagnostic_app is not app:
+                        raise ValueError()
+                    result = {"name": app[0], "state": state}
             elif self.path == "/lan/health" and not data:
                 with pairing.lock:
                     if not pairing.authorized(self.headers.get("X-LAN-Session")):
@@ -132,14 +338,64 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ValueError()
             status = 200
-        except (ValueError, TypeError, KeyError, OSError, RecursionError):
-            status, result = 403, {"error": "request rejected"}
-        raw = json.dumps(result).encode()
+        except (ValueError, TypeError, KeyError, OSError, RecursionError, TimeoutError) as exc:
+            if project_grant is not None:
+                action = data.get("action", "unknown")
+                target = data.get("path", ".")
+                # ProjectReadOnly records its own failures. Count malformed or
+                # pre-dispatch failures here only if dispatch added no event.
+                if len(project_grant.events) == project_event_count:
+                    project_grant._record(
+                        action if isinstance(action, str) and len(action) <= 20 else "unknown",
+                        target if isinstance(target, str) and len(target) <= 512 else ".",
+                        "denied",
+                    )
+            code = getattr(exc, "code", None)
+            if code is None:
+                message = str(exc)
+                aliases = {"path_outside_project": "out_of_scope",
+                           "path_excluded_or_invalid": "invalid_path",
+                           "project_root_changed": "out_of_scope",
+                           "file_changed": "out_of_scope",
+                           "reparse_point": "out_of_scope",
+                           "file_type_changed": "out_of_scope"}
+                code = aliases.get(message, message)
+                if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (2, 3):
+                    code = "not_found"
+            if code not in {"paused", "out_of_scope", "invalid_path", "secure_open_unavailable",
+                                "binary_file", "not_utf8_text", "directory_too_large", "expired",
+                                "unauthorized", "not_found", "bad_request", "unsupported",
+                                "execution_failed", "capture_failed", "action_failed",
+                                "frame_expired", "busy"}:
+                    code = "request_rejected"
+            status, result = 403, {"error_code": code}
         try:
-            self.send_response(status)
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            if project_grant is None:
+                raw = json.dumps(result).encode()
+                if self.path == "/lan/remote-control" and len(raw) > 8 * 1024 * 1024:
+                    raw = json.dumps({"error_code": "response_too_large"}).encode()
+                    status = 413
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                with pairing.lock:
+                    expired = bool(pairing.token and time.time() >= pairing.expires)
+                    authorized = pairing.authorized(self.headers.get("X-LAN-Session"))
+                    if (status == 200 and (pairing.project_access is not project_grant
+                            or not authorized
+                            or (project_grant.paused and not project_status_request))):
+                        error_code = ("expired" if expired else
+                                      ("paused" if project_grant.paused else "unauthorized"))
+                        status, result = 403, {"error_code": error_code}
+                        if project_grant.events and project_grant.events[-1].get("result") == "ok":
+                            project_grant.events[-1]["result"] = "denied"
+                    raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
         except OSError:
             pass
 

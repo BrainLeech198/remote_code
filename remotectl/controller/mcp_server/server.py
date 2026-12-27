@@ -12,7 +12,16 @@ from . import tools
 
 def create_server(profile, lan_mode=False):
     async def list_tools(context, params):
-        return types.ListToolsResult(tools=[tools.health_tool()])
+        available = [tools.health_tool()]
+        if lan_mode:
+            available.extend(tools.file_tools())
+            available.append(tools.app_status_tool())
+            available.extend(tools.window_tools())
+            available.append(tools.shell_check_tool())
+            available.extend(tools.project_task_tools())
+            available.extend(tools.project_read_tools())
+            available.extend(tools.desktop_control_tools())
+        return types.ListToolsResult(tools=available)
 
     async def call_tool(context, params):
         return await tools.call(profile, params.name, params.arguments, lan_mode=lan_mode,
