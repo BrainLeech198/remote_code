@@ -12,6 +12,7 @@ class Controller:
         self.candidate = None
         self.approved = None
         self.pending = None
+        self.granted_control = None
 
     def inspect(self, ip, port):
         self.candidate = self.approved = self.pending = None
@@ -72,6 +73,7 @@ class Controller:
                 self.approved = None
             raise
         self.approved = None
+        self.granted_control = result.get("remote_control")
         return "已保存"
 
     def disconnect(self, name):

@@ -112,7 +112,8 @@ class Pairing:
             state = item["state"]
             if state == "approved":
                 del self.pending[ident]
-                return {"state": state, "token": self.token, "expires": self.expires}
+                return {"state": state, "token": self.token, "expires": self.expires,
+                        "remote_control": self.remote_control}
             if state == "rejected":
                 del self.pending[ident]
             return {"state": state}

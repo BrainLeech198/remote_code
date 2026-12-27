@@ -15,7 +15,22 @@ _START = "# BEGIN Remote Code managed MCP"
 _END = "# END Remote Code managed MCP"
 
 
-def write_config(path, executable, profile):
+def mcp_command(profile):
+    """Resolve the paired MCP launch command without relying on Codex's working directory."""
+    python = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        executable = python.parent.parent / "RemoteCode-MCP" / "RemoteCode-MCP.exe"
+        if not executable.is_file():
+            raise ValueError("找不到安装包中的 MCP 程序")
+        return executable, ["--profile", profile], None
+    from importlib.util import find_spec
+    if find_spec("mcp") is None:
+        raise ValueError("当前 Python 环境缺少 MCP，请安装 requirements-mcp.txt")
+    root = Path(__file__).resolve().parents[1]
+    return python, ["-m", "remotectl", "mcp", "--lan", "--profile", profile], root
+
+
+def write_config(path, executable, profile, *, args=None, cwd=None):
     original = path.read_bytes() if path.exists() else b""
     text = original.decode("utf-8")
     config = tomllib.loads(text)
@@ -28,12 +43,17 @@ def write_config(path, executable, profile):
     if existing is not None and not matches:
         raise ValueError("Codex 已有手动配置的 remote-code，请保留或先移除该条目")
     if matches:
-        managed = tomllib.loads(matches[0].group())["mcp_servers"]["remote-code"]
-        if managed != existing or set(managed) != {"command", "args"}:
+        section = tomllib.loads(matches[0].group())
+        managed = section["mcp_servers"]["remote-code"]
+        if (managed != existing or set(managed) not in ({"command", "args"}, {"command", "args", "cwd"})
+                or set(section) != {"mcp_servers"}
+                or set(section["mcp_servers"]) != {"remote-code"}):
             raise ValueError("Remote Code 管理条目已被修改，请检查 Codex 配置")
+    args = args if args is not None else ["--profile", profile]
     block = (_START + "\n[mcp_servers.remote-code]\n"
              + f"command = {json.dumps(str(executable), ensure_ascii=False)}\n"
-             + f"args = {json.dumps(['--profile', profile], ensure_ascii=False)}\n"
+             + f"args = {json.dumps(args, ensure_ascii=False)}\n"
+             + (f"cwd = {json.dumps(str(cwd), ensure_ascii=False)}\n" if cwd else "")
              + _END + "\n")
     updated = pattern.sub(lambda _: block, normalized) if matches else normalized.rstrip() + "\n\n" + block
     tomllib.loads(updated)
@@ -50,16 +70,14 @@ def write_config(path, executable, profile):
 
 
 def connect_codex(parent, profile):
-    executable = Path(sys.executable).resolve().parent.parent / "RemoteCode-MCP" / "RemoteCode-MCP.exe"
     config_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
         load_record(profile)
-        if not executable.is_file():
-            raise ValueError("找不到安装包中的 MCP 程序")
+        executable, args, cwd = mcp_command(profile)
         if not messagebox.askyesno("接入 Codex", "将这个已配对的目标设为 Codex 的 Remote Code 连接？",
                                    parent=parent):
             return
-        write_config(config_dir / "config.toml", executable, profile)
+        write_config(config_dir / "config.toml", executable, profile, args=args, cwd=cwd)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         messagebox.showerror("接入 Codex", str(exc), parent=parent)
     else:

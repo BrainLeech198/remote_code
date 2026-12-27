@@ -62,6 +62,7 @@ def subprocess_run_powershell(script, timeout):
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-STA", "-NonInteractive", "-Command", script],
         capture_output=True, timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
@@ -95,6 +96,7 @@ def _key_expression(keys):
         "TAB": "{TAB}", "SPACE": " ", "BACKSPACE": "{BACKSPACE}",
         "DELETE": "{DELETE}", "HOME": "{HOME}", "END": "{END}",
         "PGUP": "{PGUP}", "PGDN": "{PGDN}",
+        "LEFT": "{LEFT}", "RIGHT": "{RIGHT}", "UP": "{UP}", "DOWN": "{DOWN}",
     }
     if last in named:
         body = named[last]
@@ -247,7 +249,8 @@ Write-Output $target.title
     def click(self, x, y, count=1):
         x, y, count = int(x), int(y), int(count)
         user32 = ctypes.windll.user32
-        user32.SetCursorPos(x, y)
+        if not user32.SetCursorPos(x, y):
+            raise PlatformError("action_failed", "could not position cursor")
         times = 2 if count > 1 else 1
         for _ in range(times):
             user32.mouse_event(0x0002, 0, 0, 0, 0)
@@ -286,18 +289,35 @@ Add-Type -AssemblyName System.Windows.Forms
         return {"sendkeys": expression}
 
     def type_text(self, text):
-        # SendKeys 对 Unicode 支持较差；改用剪贴板 + Ctrl+V，并在结束时恢复原剪贴板。
-        import base64
-        encoded = base64.b64encode(str(text).encode("utf-8")).decode("ascii")
-        script = """
-Add-Type -AssemblyName System.Windows.Forms
-$payload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))
-$previous = $null
-try { $previous = Get-Clipboard -Raw } catch { $previous = $null }
-Set-Clipboard -Value $payload
-[System.Windows.Forms.SendKeys]::SendWait('^v')
-Start-Sleep -Milliseconds 120
-if ($null -ne $previous) { Set-Clipboard -Value $previous }
-""" % encoded
-        _powershell(script)
-        return {"characters": len(str(text)), "method": "clipboard-paste"}
+        # Send UTF-16 units directly. Never read or replace the user's clipboard.
+        from ctypes import wintypes as wt
+
+        class KeyboardInput(ctypes.Structure):
+            _fields_ = [("vk", wt.WORD), ("scan", wt.WORD), ("flags", wt.DWORD),
+                        ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
+
+        class MouseInput(ctypes.Structure):
+            _fields_ = [("x", wt.LONG), ("y", wt.LONG), ("data", wt.DWORD),
+                        ("flags", wt.DWORD), ("time", wt.DWORD), ("extra", ctypes.c_size_t)]
+
+        class Payload(ctypes.Union):
+            _fields_ = [("keyboard", KeyboardInput), ("mouse", MouseInput)]
+
+        class Input(ctypes.Structure):
+            _fields_ = [("kind", wt.DWORD), ("payload", Payload)]
+
+        encoded = text.replace("\r\n", "\n").replace("\n", "\r").encode("utf-16-le")
+        units = (wt.WORD * (len(encoded) // 2)).from_buffer_copy(encoded)
+        events = (Input * (2 * len(units)))()
+        for i, unit in enumerate(units):
+            for release in (0, 1):
+                event = events[2 * i + release]
+                event.kind = 1  # INPUT_KEYBOARD
+                event.payload.keyboard.scan = unit
+                event.payload.keyboard.flags = 0x04 | (release * 0x02)  # UNICODE, KEYUP
+        send = ctypes.WinDLL("user32", use_last_error=True).SendInput
+        send.argtypes = [wt.UINT, ctypes.POINTER(Input), ctypes.c_int]
+        send.restype = wt.UINT
+        if send(len(events), events, ctypes.sizeof(Input)) != len(events):
+            raise PlatformError("action_failed", "Windows rejected text input")
+        return {"characters": len(text), "method": "unicode"}

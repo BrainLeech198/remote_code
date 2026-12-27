@@ -517,8 +517,12 @@ class LanTests(unittest.TestCase):
         page = LanPage.__new__(LanPage)
         page.service = SimpleNamespace(server=server)
         page.pending = Mock()
-        page.pending.get.return_value = "selected"
+        page.pending.selection.return_value = ("selected",)
+        page.refresh_requests = Mock()
         page.pending_requests = {"selected": (server, request["id"], request["code"])}
+        page.selected_request = page.pending_requests["selected"]
+        page.pairing_scope = Mock()
+        page.pairing_scope.get.return_value = "status"
         self.assertIsNone(pairing.token)
         page.decide(True)
         self.assertEqual(pairing.claim(request["id"], request["secret"])["state"], "approved")

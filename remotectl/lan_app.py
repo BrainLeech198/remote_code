@@ -63,7 +63,7 @@ class PairDialog:
             self.controller.confirm(self.digest.get())
             code = self.controller.begin(self.display_name)
             self.button.configure(state="disabled")
-            self.status.set(f"核对码 {code}，等待对方批准。权限仅查询电脑状态")
+            self.status.set(f"核对码 {code}，等待对方批准（有效期 120 秒）。权限由对方选择")
             self.session_name = self.alias.get()
             self.timer = self.window.after(1500, self.poll)
         except (OSError, ValueError):
@@ -77,7 +77,9 @@ class PairDialog:
             if state == "pending":
                 self.timer = self.window.after(1500, self.poll)
             elif state == "已保存":
-                self.status.set("已连接。点击「接入 Codex」后即可在 Codex 使用此次授权。")
+                scope = ("连续远程操作" if self.controller.granted_control is True else
+                         "仅查询状态" if self.controller.granted_control is False else "请在对方设备核对权限")
+                self.status.set(f"配对成功 · {scope}\n会话 {self.session_name} · 点击「接入 Codex」开始使用")
                 self.codex_button.configure(state="normal")
             else:
                 self.status.set("申请已拒绝或失效")
@@ -107,15 +109,17 @@ class LanPage:
         self.bound_ip = None
         self.closing = False
         self.project_history = []
-        ttk.Label(self.frame, text="局域网", font=("", 16)).pack(anchor="w")
-        ttk.Label(self.frame, text="选择私网接口与本机显示名。设备名称仅供定位。").pack(anchor="w")
-        self.nic = ttk.Combobox(self.frame, textvariable=self.ip, state="readonly")
-        self.nic.pack(fill="x", pady=4)
-        ttk.Button(self.frame, text="刷新接口", command=self.refresh_nics).pack(anchor="w")
-        for title, var in (("本机显示名", self.name), ("共享端口", self.port)):
-            ttk.Label(self.frame, text=title).pack(anchor="w")
-            entry = ttk.Entry(self.frame, textvariable=var)
-            entry.pack(fill="x")
+        settings = ttk.Frame(self.frame)
+        settings.pack(fill="x")
+        settings.columnconfigure(0, weight=1)
+        self.nic = ttk.Combobox(settings, textvariable=self.ip, state="readonly")
+        self.nic.grid(row=0, column=0, sticky="ew")
+        ttk.Button(settings, text="刷新接口", command=self.refresh_nics).grid(row=0, column=1)
+        for column, (title, var, width) in enumerate(
+                (("显示名", self.name, 14), ("端口", self.port, 6)), start=1):
+            ttk.Label(settings, text=title).grid(row=0, column=column * 2, padx=5)
+            entry = ttk.Entry(settings, textvariable=var, width=width)
+            entry.grid(row=0, column=column * 2 + 1)
             self.entries.append(entry)
         controls = ttk.Frame(self.frame)
         controls.pack(fill="x", pady=6)
@@ -125,64 +129,95 @@ class LanPage:
         ttk.Checkbutton(controls, text="允许本机被发现并浏览", variable=self.discover,
                         command=self.toggle_discovery).pack(side="left")
         ttk.Label(self.frame, textvariable=self.status, wraplength=640).pack(anchor="w")
-        ttk.Label(self.frame, text="本机证书指纹").pack(anchor="w")
-        self.fingerprint = tk.StringVar(value="共享启动后显示")
-        ttk.Label(self.frame, textvariable=self.fingerprint, wraplength=640).pack(anchor="w")
-        ttk.Label(self.frame, text="待批准请求 · 默认仅查询电脑状态；连续远程操作需单独批准").pack(anchor="w", pady=(8, 0))
-        self.pending = ttk.Combobox(self.frame, state="readonly")
-        self.pending.pack(fill="x")
-        ttk.Label(self.frame, text="核对六位码后选择权限。远程命令按本机账号权限运行；归位、转电机和烧录仍需现场确认。").pack(anchor="w", pady=(2, 0))
-        self.pending_requests = {}
-        control_buttons = ttk.Frame(self.frame)
-        control_buttons.pack(fill="x")
-        ttk.Button(control_buttons, text="允许（仅查询）", command=lambda: self.decide(True)).pack(side="left")
-        ttk.Button(control_buttons, text="允许连续远程操作", command=self.allow_remote_control).pack(side="left", padx=4)
-        self.stop_control_button = ttk.Button(control_buttons, text="停止远程操作",
+        session = ttk.Frame(self.frame)
+        session.pack(fill="x", pady=4)
+        self.remote_control_status = tk.StringVar(value="尚未配对")
+        self.stop_control_button = ttk.Button(session, text="停止远程操作",
                                               command=self.stop_remote_control, state="disabled")
-        self.stop_control_button.pack(side="left")
-        ttk.Button(control_buttons, text="拒绝", command=lambda: self.decide(False)).pack(side="left", padx=4)
-        self.remote_control_status = tk.StringVar(value="连续远程操作：未授权")
-        ttk.Label(self.frame, textvariable=self.remote_control_status).pack(anchor="w")
-        approvals = ttk.Frame(self.frame)
+        self.stop_control_button.pack(side="right")
+        ttk.Label(session, textvariable=self.remote_control_status, wraplength=430).pack(side="left")
+        self.tabs = ttk.Notebook(self.frame)
+        self.tabs.pack(fill="both", expand=True)
+        self.sharing = ttk.Frame(self.tabs, padding=10)
+        devices = ttk.Frame(self.tabs, padding=10)
+        tools = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(self.sharing, text="共享与授权")
+        self.tabs.add(devices, text="连接设备")
+        self.tabs.add(tools, text="开发工具")
+
+        self.request_status = tk.StringVar(value="启动共享后，对方的配对请求会显示在这里")
+        ttk.Label(self.sharing, textvariable=self.request_status, font=("", 12, "bold")).pack(anchor="w")
+        self.pending = ttk.Treeview(self.sharing, columns=("code", "name"), show="headings",
+                                    height=2, selectmode="browse")
+        self.pending.heading("code", text="六位核对码")
+        self.pending.column("code", width=130, stretch=False, anchor="center")
+        self.pending.heading("name", text="请求方（显示名由对方提供）")
+        self.pending.pack(fill="x", pady=6)
+        self.pending_requests = {}
+        self.selected_request = None
+        self.pairing_scope = tk.StringVar(value="status")
+        self.pending.bind("<<TreeviewSelect>>", self.update_decision_buttons)
+        ttk.Label(self.sharing, text="先与对方核对六位码，再选择权限并允许。多条请求时请先选中对应请求。",
+                  wraplength=560).pack(anchor="w")
+        scopes = ttk.Frame(self.sharing)
+        scopes.pack(fill="x", pady=(5, 0))
+        self.scope_buttons = []
+        for label, value in (("仅查询状态", "status"), ("连续远程操作", "control")):
+            button = ttk.Radiobutton(scopes, text=label, value=value, variable=self.pairing_scope,
+                                     state="disabled")
+            button.pack(side="left", padx=3)
+            self.scope_buttons.append(button)
+        control_buttons = ttk.Frame(self.sharing)
+        control_buttons.pack(fill="x", pady=8)
+        self.decision_buttons = []
+        for label, command in (("允许配对", lambda: self.decide(True)),
+                               ("拒绝", lambda: self.decide(False))):
+            button = ttk.Button(control_buttons, text=label, command=command, state="disabled")
+            button.pack(side="left", padx=3)
+            self.decision_buttons.append(button)
+        ttk.Label(self.sharing, text="本机证书指纹").pack(anchor="w")
+        self.fingerprint = tk.StringVar(value="共享启动后显示")
+        ttk.Label(self.sharing, textvariable=self.fingerprint, wraplength=540).pack(anchor="w")
+        approvals = ttk.Frame(tools)
         approvals.pack(fill="x")
         ttk.Button(approvals, text="分享单个文件", command=self.share_file).pack(side="left", padx=6)
         ttk.Button(approvals, text="结束文件分享", command=self.unshare_file).pack(side="left")
         self.review = ttk.Button(approvals, text="暂无修改", command=self.review_file)
         self.review.pack(side="left", padx=6)
-        self.file_label = ttk.Label(self.frame)
+        self.file_label = ttk.Label(tools)
         self.file_label.pack(anchor="w")
-        diagnostics = ttk.Frame(self.frame)
+        diagnostics = ttk.Frame(tools)
         diagnostics.pack(fill="x")
         ttk.Button(diagnostics, text="登记应用诊断", command=self.register_app).pack(side="left")
         ttk.Button(diagnostics, text="取消诊断", command=self.unregister_app).pack(side="left")
         self.app_label = ttk.Label(diagnostics, text="未登记应用")
         self.app_label.pack(side="left", padx=8)
         ttk.Button(diagnostics, text="开启远程点击测试", command=self.open_control_test).pack(side="left")
-        commands = ttk.Frame(self.frame)
+        commands = ttk.Frame(tools)
         commands.pack(fill="x")
         ttk.Button(commands, text="允许命令自检", command=self.enable_shell_checks).pack(side="left")
         ttk.Button(commands, text="撤销命令自检", command=self.disable_shell_checks).pack(side="left")
         ttk.Button(commands, text="登记项目任务", command=self.register_project_task).pack(side="left")
         ttk.Button(commands, text="撤销项目任务", command=self.remove_project_task).pack(side="left")
-        project_controls = ttk.Frame(self.frame)
+        project_controls = ttk.Frame(tools)
         project_controls.pack(fill="x", pady=(6, 0))
         ttk.Button(project_controls, text="开启开发只读协助", command=self.enable_project_access).pack(side="left")
         ttk.Button(project_controls, text="暂停协助", command=lambda: self.pause_project_access(True)).pack(side="left", padx=4)
         ttk.Button(project_controls, text="恢复协助", command=lambda: self.pause_project_access(False)).pack(side="left")
         ttk.Button(project_controls, text="结束协助", command=self.end_project_access).pack(side="left", padx=4)
         self.project_label = tk.StringVar(value="未开启开发只读协助")
-        ttk.Label(self.frame, textvariable=self.project_label, wraplength=640).pack(anchor="w")
+        ttk.Label(tools, textvariable=self.project_label, wraplength=640).pack(anchor="w")
         self.project_audit = tk.StringVar(value="")
-        ttk.Label(self.frame, textvariable=self.project_audit, wraplength=640).pack(anchor="w")
-        ttk.Label(self.frame, text="附近设备").pack(anchor="w", pady=(8, 0))
-        self.tree = ttk.Treeview(self.frame, columns=("name", "address"), show="headings", height=5)
+        ttk.Label(tools, textvariable=self.project_audit, wraplength=640).pack(anchor="w")
+        ttk.Label(devices, text="附近设备").pack(anchor="w", pady=(8, 0))
+        self.tree = ttk.Treeview(devices, columns=("name", "address"), show="headings", height=5)
         self.tree.heading("name", text="显示名")
         self.tree.heading("address", text="地址")
         self.tree.pack(fill="both", expand=True)
         self.menu = tk.Menu(self.tree, tearoff=False)
         self.menu.add_command(label="请求控制这台电脑", command=self.request_selected)
         self.tree.bind("<Button-3>", self.context_menu)
-        actions = ttk.Frame(self.frame)
+        actions = ttk.Frame(devices)
         actions.pack(fill="x", pady=6)
         ttk.Button(actions, text="请求控制这台电脑", command=self.request_selected).pack(side="left")
         ttk.Button(actions, text="更多", command=self.more).pack(side="left", padx=4)
@@ -299,27 +334,74 @@ class LanPage:
                else "共享已停止，授权已撤销")
         return True
 
-    def allow_remote_control(self):
-        if not messagebox.askyesno(
-                "允许连续远程操作",
-                "授权后，对方可在本次会话内连续执行命令、查看屏幕、点击和输入键盘。\n"
-                "命令以本机 Windows 账号权限运行。归位、转电机和烧录仍由你现场确认。\n\n"
-                "允许最长 1 小时，或直到你点“停止远程操作 / 停止共享”。"):
-            return
-        self.decide(True, remote_control=True)
+    def get_selected_request(self):
+        selection = self.pending.selection()
+        return self.pending_requests.get(selection[0]) if selection else None
 
-    def decide(self, allow, remote_control=False):
+    def update_decision_buttons(self, event=None):
+        request = self.get_selected_request()
+        if self.selected_request != request:
+            self.selected_request = request
+            self.pairing_scope.set("status")
+        state = "normal" if request else "disabled"
+        for button in self.decision_buttons + self.scope_buttons:
+            button.configure(state=state)
+
+    def refresh_requests(self):
+        server = self.service.server
+        details = server.pairing.details() if server else []
+        requests = {ident: (server, ident, code) for ident, code, name in details}
+        for ident, request in self.pending_requests.items():
+            if requests.get(ident) != request:
+                self.pending.delete(ident)
+        for ident, code, name in details:
+            if not self.pending.exists(ident):
+                self.pending.insert("", "end", iid=ident, values=(code, name))
+        self.pending_requests = requests
+        count = len(details)
+        if count == 1 and not self.pending.selection():
+            self.pending.selection_set(details[0][0])
+        self.tabs.tab(self.sharing, text=f"共享与授权（{count} 条待批准）" if count else "共享与授权")
+        if count:
+            status = f"{count} 条待批准请求 · 请在发起后 120 秒内处理"
+        elif not server:
+            status = "启动共享后，对方的配对请求会显示在这里"
+        elif server.pairing.token:
+            status = "已配对 · 停止共享可撤销本次授权"
+        else:
+            status = "正在等待配对请求 · 如请求已过期，请对方重新发起"
+        self.request_status.set(status)
+        self.update_decision_buttons()
+
+    def confirm_remote_control(self, code):
+        return messagebox.askyesno(
+            "允许连续远程操作",
+            f"请再次核对六位码 {code}。\n"
+            "授权后，对方可在本次会话内连续执行命令、查看屏幕、点击和输入键盘。\n"
+            "命令以本机 Windows 账号权限运行。归位、转电机和烧录仍由你现场确认。\n\n"
+            "允许最长 1 小时，或直到你点“停止远程操作 / 停止共享”。")
+
+    def decide(self, allow):
         try:
-            if not self.service.server or not self.pending.get():
-                raise ValueError("请选择请求")
-            request = self.pending_requests.get(self.pending.get())
+            request = self.get_selected_request()
             if request is None:
+                raise ValueError("请选择请求")
+            if request != self.selected_request:
+                self.update_decision_buttons()
                 raise ValueError("请求已更新，请重新选择")
             server, ident, code = request
             if server is not self.service.server:
                 raise ValueError("共享已更新，请重新选择")
+            remote_control = allow and self.pairing_scope.get() == "control"
+            if remote_control:
+                if not self.confirm_remote_control(code):
+                    return
+                if (request != self.get_selected_request() or server is not self.service.server
+                        or self.pairing_scope.get() != "control"):
+                    messagebox.showinfo("配对", "请求已变化或过期，请重新核对")
+                    return
             server.pairing.decide(ident, code, allow, remote_control=remote_control)
-            self.pending.set("")
+            self.refresh_requests()
         except ValueError as exc:
             messagebox.showerror("配对", str(exc))
 
@@ -647,7 +729,10 @@ class LanPage:
             self.remote_control_status.set(
                 f"连续远程操作：已授权 · {pairing.partner_name or '已配对设备'} · 剩余 {remaining} 秒")
         else:
-            self.remote_control_status.set("连续远程操作：未授权或已停止")
+            if pairing and pairing.authorized(pairing.token):
+                self.remote_control_status.set(f"已配对 · {pairing.partner_name or '未提供名称'} · 未开启连续远程操作")
+            else:
+                self.remote_control_status.set("尚未配对")
         self.stop_control_button.configure(state="normal" if control_active else "disabled")
         app = pairing.diagnostic_app if pairing and pairing.authorized(pairing.token) else None
         self.app_label.configure(text="诊断已共享 · " + app[0] if app else "未登记应用")
@@ -677,16 +762,7 @@ class LanPage:
                 f"{event['action']} {event['target']} {event['result']}"
                 for event in history[-5:]
             ) if ended else "")
-        details = self.service.server.pairing.details() if self.service.server else []
-        self.pending_requests = {
-            f"{name} → {self.name.get()} | 仅查询状态 | {code}   ({ident[:8]})":
-            (self.service.server, ident, code) for ident, code, name in details
-        }
-        values = list(self.pending_requests)
-        previous = self.pending.get()
-        self.pending["values"] = values
-        if previous not in values:
-            self.pending.set("")
+        self.refresh_requests()
         devices = self.discovery.snapshot()
         selection = self.tree.selection()
         current = selection[0] if selection else None

@@ -2,8 +2,10 @@
 
 同一份 `Remote-Code-Setup.exe` 可以在 A 和 B 安装。安装后从开始菜单打开「Remote Code」，首页有「使用说明 / Codex 接入」。使用便携 ZIP 时请完整解压，保留程序旁边的依赖目录。桌面程序负责发现、配对和本机批准，MCP 程序负责让 A 上的 AI 使用已保存的 LAN 会话。
 
-1. B 打开 `RemoteCtl/RemoteCtl.exe`，进「局域网」，选 WLAN，开启发现并启动共享。
-2. A 打开同一桌面程序，在附近设备列表请求连接。找不到时可用「手动地址」。首次现场核对完整证书指纹。B 核对请求和六位码后选择权限：默认仅查询；需要四项远程操作时选择「允许连续远程操作」。记下 A 界面保存的会话名。
+1. **被控端 B** 打开 `RemoteCtl/RemoteCtl.exe`，进入「局域网」，选择两台设备可互访的网卡，勾选发现并点「启动共享」。使用手动地址时可以不开启发现。
+2. **控制端 A** 进入「局域网」，选择网卡并勾选发现。在「连接设备」选中 B 后点「请求控制这台电脑」，也可用「手动地址」。对照 B 的「共享与授权」页核对完整指纹，再点「申请控制」。
+   - B 只有一条请求时会自动选中。双方核对六位码，B 选择「仅查询状态」或「连续远程操作」，点「允许配对」。连续操作还需在本机确认一次权限。请求 120 秒后过期。
+   - 连续操作允许对方以 B 的当前账号运行任意 PowerShell 命令、打开程序、查看主屏并操作鼠标和键盘。仅向可信人员授权，最长 1 小时。B 可随时点「停止远程操作」保留状态查询，或「停止共享」撤销整个会话。已启动的外部程序可能继续运行。
 3. A 配对成功后直接点「接入 Codex」并确认，软件使用刚配对的会话更新 Codex 配置。桌面快捷方式为「Remote Code」。排障时也可在首页打开「使用说明 / Codex 接入」，或手动使用下面的命令并替换路径和会话名。
 
 ```powershell
@@ -13,9 +15,23 @@ codex mcp list
 
 在 A 重新打开目标 Codex 会话，检查工具是否已加载。客户端需要知道**程序路径和会话名**。B 无需安装 Codex 或 Python。参考 [Codex MCP 配置说明](https://developers.openai.com/codex/mcp)。
 
+## 让 Codex 开始工作
+
+可在 A 的新对话中输入「请用 Remote Code MCP 调用 remote_health 确认目标，再打开记事本并截图确认。只在新建的空白窗口输入测试文字，保持文档不保存。」
+
+| MCP 工具 | 用法 |
+|---|---|
+| `remote_exec` | 运行 PowerShell。打开程序可用 `Start-Process notepad.exe`。可传 `cwd` 和 `timeout_seconds`，检查退出码、标准输出、错误输出和超时状态。 |
+| `remote_screenshot` | 查看主屏，返回 JPEG、尺寸和当前 `frame`。 |
+| `remote_click` | 传最新的 `frame` 和截图内的 `x`、`y`，无需自行换算屏幕缩放。 |
+| `remote_type` | 向当前焦点输入中英文，保留原剪贴板。 |
+| `remote_key` | 发送 `ENTER`、`BACKSPACE`、方向键或 `CTRL+A` 等组合键。 |
+
+请保持 B 桌面解锁，输入前核对前台窗口，避免双方同时操作。系统安全桌面和更高权限的窗口可能无法控制。机器人电机、机械归位和固件烧录仍需现场确认。
+
 ## 项目只读开发协助
 
-B 完成配对后，点击「开启开发只读协助」，选择项目目录，确认协助方、读取权限和会话有效期。可选登记应用的本地健康接口。A 在 Codex 中可连续使用 `remote_project_info`、`remote_project_list`、`remote_project_read`、`remote_project_app_status`、`remote_project_shell_check` 和 `remote_project_audit`。固定 shell 检查查询版本，B 可暂停、恢复或结束协助。
+B 完成配对后，进入「开发工具」，点击「开启开发只读协助」，选择项目目录，确认协助方、读取权限和会话有效期。可选登记应用的本地健康接口。A 在 Codex 中可连续使用 `remote_project_info`、`remote_project_list`、`remote_project_read`、`remote_project_app_status`、`remote_project_shell_check` 和 `remote_project_audit`。固定 shell 检查查询版本，B 可暂停、恢复或结束协助。
 
 此功能需要包含项目只读工具的新版本。请先用不含敏感信息的测试项目验证两端连接和授权；真实一体机上的项目目录、日志及现场体验仍需验收。
 

@@ -87,3 +87,74 @@ class DesktopTests(unittest.TestCase):
         finally:
             server.stop()
             thread.join(5)
+
+    def test_desktop_request_list_over_loopback_tls(self):
+        import tkinter as tk
+        from remotectl.lan_app import LanPage
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with patch.object(lan, "interfaces", return_value=[]):
+            page = LanPage(root)
+        page.frame.after_cancel(page.timer)
+        der, key = lan.certificate("127.0.0.1")
+        server = Server(("127.0.0.1", 0), lan.server_context(der, key))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.stop)
+        page.service.server = server
+
+        def send(path, payload=None, token=None):
+            return lan.request(*server.server_address, der, "/lan/" + path, payload, token)
+
+        def claim(request):
+            return send("claim", {k: request[k] for k in ("id", "secret")})
+
+        first = send("pair", {"display_name": "Desk"})
+        second = send("pair", {"display_name": "Desk"})
+        page.refresh_requests()
+        self.assertEqual(len(page.pending.get_children()), 2)
+        self.assertIn("2", page.tabs.tab(page.sharing, "text"))
+        self.assertFalse(page.pending.selection())
+        self.assertTrue(all(b.instate(["disabled"]) for b in page.decision_buttons))
+        self.assertEqual(page.pending.set(first["id"], "code"), first["code"])
+        page.pending.selection_set(first["id"])
+        page.refresh_requests()
+        page.scope_buttons[1].invoke()
+        self.assertEqual(page.pairing_scope.get(), "control")
+        page.decision_buttons[1].invoke()
+        self.assertEqual(claim(first)["state"], "rejected")
+        self.assertEqual(page.pending.selection(), (second["id"],))
+        self.assertEqual(page.pairing_scope.get(), "status")
+        self.assertEqual(claim(second)["state"], "pending")
+
+        page.scope_buttons[1].invoke()
+        last = send("pair", {"display_name": "Desk"})
+
+        def expire_request(*args):
+            with server.pairing.lock:
+                server.pairing.pending[second["id"]]["expires"] = 0
+            page.refresh_requests()
+            return True
+
+        with patch("remotectl.lan_app.messagebox.askyesno", side_effect=expire_request), \
+                patch("remotectl.lan_app.messagebox.showinfo") as notice:
+            page.decision_buttons[0].invoke()
+            notice.assert_called_once()
+        self.assertFalse(server.pairing.remote_control)
+        self.assertEqual(page.pending.selection(), (last["id"],))
+        self.assertEqual(page.pairing_scope.get(), "status")
+        self.assertEqual(claim(last)["state"], "pending")
+        page.decision_buttons[0].invoke()
+        token = claim(last)["token"]
+        self.assertFalse(server.pairing.remote_control)
+        self.assertFalse(page.pending.get_children())
+        self.assertIn("data", send("health", token=token))
+        send("revoke", token=token)
+        with self.assertRaises(ValueError):
+            send("health", token=token)

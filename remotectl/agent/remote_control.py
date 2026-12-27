@@ -74,15 +74,14 @@ def _exec(pairing, token, data):
             "} catch { [Console]::Error.WriteLine($_.ToString()); exit 1 }\n"
         )
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            process = subprocess.Popen(
-                ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-                cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+            # Serialize launch and registration with local revocation.
             with pairing.lock:
-                if not pairing.authorized(token) or not pairing.remote_control:
-                    process.terminate()
-                    raise RemoteControlError("unauthorized")
+                _check_grant(pairing, token)
+                process = subprocess.Popen(
+                    ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                    cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
                 pairing.active_commands.add(process)
             started = time.monotonic()
             timed_out = False
@@ -165,7 +164,8 @@ def _click(pairing, token, data):
             raise RemoteControlError("bad_request")
         actual_x = captured["screen_x"] + round(x * captured["screen_width"] / captured["image_width"])
         actual_y = captured["screen_y"] + round(y * captured["screen_height"] / captured["image_height"])
-    result = _provider().click(actual_x, actual_y, count=1)
+        provider = _provider()
+        result = provider.click(actual_x, actual_y, count=1)
     _check_grant(pairing, token)
     return {"frame": frame, "image_x": x, "image_y": y, **result}
 
@@ -178,6 +178,7 @@ def _keyboard(pairing, token, data, action):
     if not isinstance(value, str) or not value or len(value) > MAX_TEXT_LENGTH:
         raise RemoteControlError("bad_request")
     provider = _provider()
+    _check_grant(pairing, token)
     result = provider.type_text(value) if action == "type" else provider.key(value)
     _check_grant(pairing, token)
     return result

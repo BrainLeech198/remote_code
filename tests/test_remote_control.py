@@ -62,11 +62,15 @@ class RemoteControlTests(unittest.TestCase):
                 page = LanPage.__new__(LanPage)
                 page.service = SimpleNamespace(server=server)
                 page.pending = Mock()
-                page.pending.get.return_value = "selected"
+                page.pending.selection.return_value = ("selected",)
+                page.refresh_requests = Mock()
                 page.pending_requests = {
                     "selected": (server, request["id"], request["code"])}
+                page.selected_request = page.pending_requests["selected"]
+                page.pairing_scope = Mock()
+                page.pairing_scope.get.return_value = "control"
                 with patch("remotectl.lan_app.messagebox.askyesno", return_value=confirmed):
-                    page.allow_remote_control()
+                    page.decide(True)
                 self.assertEqual(pairing.remote_control, confirmed)
 
     def test_pairing_requires_the_local_remote_control_grant(self):
