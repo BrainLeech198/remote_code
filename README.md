@@ -1,8 +1,12 @@
-# remotectl — Windows 远程协助与 MCP
+# Remote Code
+
+面向 AI 编程助手的远程项目协作与应用维护工具。产品名从本轮起使用 **Remote Code**。现有试用包、窗口和 Python 入口仍使用旧标识 `RemoteCtl.exe`、`remotectl`，便于复现历史版本。见[开发路线](docs/ROADMAP.md)。
+
+Windows 双端包包含桌面端与独立的 MCP EXE。连接和 Codex 配置见[双端快速开始](docs/QUICKSTART.md)。
 
 ## 当前能力与边界
 
-本仓库提供开发中的 Windows 桌面程序和控制端 MCP。局域网模式目前只允许查询状态。右键“请求控制”发起配对，获准后只能使用 `remote_health`。文件编辑、构建、调试和键鼠操作尚未通过这条通道开放。下文原有跨网络命令服务的能力和授权方式单独适用。
+Windows 桌面端通过局域网配对，控制端通过 MCP 使用临时会话。B 端默认只授权状态查询；经六位码核对后，可单独授权本次会话连续执行命令、截屏、点击和键盘输入，并可随时停止。单文件分享与修改建议仍需 B 主动分享和逐次审阅。旧版 Cloudflare 命令服务另见下文。
 
 ## 启动局域网桌面
 
@@ -21,6 +25,10 @@ python -m venv .venv
 ```
 
 关闭发现仍可能保留监听。结束时在 B 停止共享，若提示未确认则重试，确认旧会话无法再次查询。详细说明见[开发与验收](docs/development.md)。
+
+B 端在待批准请求中选择“允许连续远程操作”后，A 的 LAN MCP 才会提供 `remote_exec`、`remote_screenshot`、`remote_click`、`remote_type` 和 `remote_key`。命令以 B 当前 Windows 用户权限运行，单次最长 300 秒并返回输出、错误和退出码；启动后台程序请用 PowerShell `Start-Process`。B 可点“停止远程操作”保留配对状态，或点“停止共享”撤销整个会话。截屏返回图像和 frame，点击必须引用这张图的 frame 与图像坐标。
+
+`remote_exec` 是当前 Windows 账号权限下的通用 PowerShell 执行入口，无法从任意命令中可靠识别并隔离会触发硬件的脚本。不要用远程命令执行归位、转电机或烧录；这些操作仍须由你在一体机现场确认。
 
 ## 安装包与版本
 
