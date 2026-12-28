@@ -30,7 +30,7 @@ def select(rows, query, mode, since):
 def grouped(rows):
     buckets = {}
     for row in rows:
-        if row["kind"] in ("健康检查", "屏幕截图", "鼠标移动") and row["state"] == "成功":
+        if row["kind"] in ("连接心跳", "健康检查", "屏幕截图", "鼠标移动") and row["state"] == "成功":
             key = (row["session"], row["source"], row["kind"], int(row["received"] // 10))
         else:
             key = row["id"]

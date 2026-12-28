@@ -17,6 +17,7 @@ from .agent.test_window import render, screenshot, WIDTH, HEIGHT
 
 from .agent.lan import Service
 from .audit_view import AuditView
+from .network_view import NetworkView
 from .controller.lan import Controller
 from .core import lan
 from .core.lan_discovery import Discovery
@@ -244,6 +245,7 @@ class LanPage:
                                           command=self.connect_selected)
         self.reconnect_codex.pack(side="left")
         ttk.Button(connections, text="断开会话", command=self.disconnect).pack(side="left", padx=4)
+        self.network = NetworkView(self.tabs, devices, self.sharing)
         self.refresh_nics()
         self.timer = self.frame.after(1000, self.tick)
 
@@ -767,6 +769,7 @@ class LanPage:
             self.discover.set(False)
             self.status.set("接口已变化，发现已停止")
         pairing = self.service.server.pairing if self.service.server else None
+        self.network.update(self.sessions.get(self.session_picker.get()), pairing)
         control_active = bool(pairing and pairing.authorized(pairing.token)
                               and pairing.remote_control)
         if pairing and pairing.claim_deadline is not None:
@@ -912,6 +915,8 @@ class LanPage:
                 pass
             return False
         self.closing = True
+        if hasattr(self, 'network'):
+            self.network.stop()
         try:
             self.frame.after_cancel(self.timer)
         except Exception:

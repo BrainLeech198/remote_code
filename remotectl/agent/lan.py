@@ -10,6 +10,7 @@ import threading
 import time
 
 from ..core import lan
+from ..core.metrics import Metrics
 from .app_status import probe
 from .command_check import CHECKS, run_check
 from .project_readonly import ProjectReadError, ProjectReadOnly
@@ -22,6 +23,7 @@ class Pairing:
         self.lock = threading.RLock()
         self.journal = audit.Journal()
         self.audit_session = ""
+        self.metrics = Metrics()
         self.pending = {}
         self.shared_file = None
         self.diagnostic_app = None
@@ -106,6 +108,7 @@ class Pairing:
                 raise ValueError("远程操作授权无效")
             item["state"] = "approved" if allow else "rejected"
             if allow:
+                self.metrics = Metrics()
                 self.audit_session = secrets.token_hex(8)
                 self.partner_name = item.get("display_name") or "未提供名称"
                 self.token = secrets.token_urlsafe(32)
@@ -204,11 +207,17 @@ class Handler(BaseHTTPRequestHandler):
         journal = pairing.journal
         ticket = journal.begin(pairing, self.client_address[0])
         self.received_bytes = 0
+        self.metrics = None
+        self.sent = 0
+        self.failed = True
         try:
             self.dispatch(pairing, journal, ticket)
         except Exception:
             journal.finish(ticket, 500, {}, 0, self.received_bytes, unknown=True)
             raise
+        finally:
+            if self.metrics:
+                self.metrics.leave(self.sent, self.received_bytes, self.failed)
 
     def dispatch(self, pairing, journal, ticket):
         project_grant = None
@@ -234,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
                 supplied = self.headers.get("X-LAN-Session", "")
                 if (pairing.token and time.time() < pairing.expires and supplied.isascii()
                         and hmac.compare_digest(pairing.token, supplied)):
+                    self.metrics = pairing.metrics
+                    self.metrics.enter()
                     if self.path == "/lan/file" and pairing.shared_file:
                         details["path"] = audit.clean(str(pairing.shared_file.path))
                     if self.path == "/lan/project-task" and data and pairing.project_task:
@@ -379,6 +390,21 @@ class Handler(BaseHTTPRequestHandler):
                     if not pairing.authorized(token) or pairing.diagnostic_app is not app:
                         raise ValueError()
                     result = {"name": app[0], "state": state}
+            elif self.path == "/lan/heartbeat" and set(data) == {"previous_ms"}:
+                previous = data["previous_ms"]
+                if previous is not None and (type(previous) not in (int, float) or not 0 <= previous <= 60000):
+                    raise ValueError()
+                with pairing.lock:
+                    if not pairing.authorized(self.headers.get("X-LAN-Session")) or not self.metrics:
+                        raise ValueError()
+                    if previous is not None or self.metrics.peer:
+                        self.metrics.beat(previous, self.client_address[0])
+                    else:
+                        self.metrics.peer = self.client_address[0]
+                    info = self.metrics.snapshot()
+                    info["active"] -= 1
+                    result = {"protocol": 1, "metrics": info, "control": pairing.remote_control,
+                              "session": pairing.audit_session, "expires": pairing.expires}
             elif self.path == "/lan/health" and not data:
                 with pairing.lock:
                     if not pairing.authorized(self.headers.get("X-LAN-Session")):
@@ -457,7 +483,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
-            sent = len(raw)
+            sent = self.sent = len(raw)
+            self.failed = status != 200 or bool(result.get("exit_code") or result.get("timed_out"))
         except OSError:
             unknown = True
         journal.finish(ticket, status, result, sent, self.received_bytes, unknown)

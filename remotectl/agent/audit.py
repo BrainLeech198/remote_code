@@ -13,7 +13,7 @@ BLOB = re.compile(r"[A-Za-z0-9+/_=-]{64,}")
 ACTIONS = {"exec": "执行命令", "type": "文本输入", "key": "快捷键", "screen": "屏幕截图",
            "click": "鼠标点击", "read": "文件读取", "list": "目录浏览", "info": "项目状态",
            "audit": "项目审计", "app_status": "应用状态", "shell_check": "Shell 检查"}
-ROUTES = {"/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
+ROUTES = {"/lan/heartbeat": "连接心跳", "/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
           "/lan/health": "健康检查", "/lan/app-status": "应用状态", "/lan/shell-check": "Shell 检查",
           "/lan/project-task": "项目任务", "/lan/test-window": "测试窗口"}
 RISK = {"执行命令", "项目任务", "文本输入", "快捷键", "鼠标点击", "修改建议", "文件修改", "权限变更"}
