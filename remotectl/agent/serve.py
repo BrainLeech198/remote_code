@@ -1,6 +1,8 @@
 """被控端角色入口：python -m remotectl serve [--tunnel]。"""
 
 import time
+import sys
+from ..core import ports
 
 from .runtime import AgentRuntime
 from ..core import session
@@ -11,7 +13,11 @@ def run_serve(args):
         port=args.port, token=args.token, use_tunnel=args.tunnel,
         on_log=lambda text: print(text, flush=True),
     )
-    runtime.start()
+    try:
+        runtime.start(fallback=lambda: getattr(args, "auto_port", False))
+    except OSError as exc:
+        print(ports.failure(args.port, exc), file=sys.stderr)
+        return 1
     print("agent: token stored at %s" % session.TOKEN_FILE, flush=True)
 
     if args.tunnel:

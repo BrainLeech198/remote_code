@@ -1,7 +1,6 @@
 """Unified desktop entry for LAN and existing cross-network tools."""
 
 import tkinter as tk
-import errno
 import secrets
 import time
 from tkinter import ttk, messagebox, simpledialog, filedialog
@@ -19,7 +18,7 @@ from .agent.lan import Service
 from .audit_view import AuditView
 from .network_view import NetworkView
 from .controller.lan import Controller
-from .core import lan
+from .core import lan, ports
 from .core.lan_discovery import Discovery
 
 
@@ -278,7 +277,7 @@ class LanPage:
             try:
                 self.service.start(interface, ip, port)
             except OSError as exc:
-                if not port or exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                if not port or not ports.conflict(exc):
                     raise
                 if not messagebox.askyesno("端口不可用",
                         f"{ip}:{port} 已被占用或受限。是否自动分配可用端口？取消后可手动修改。"):

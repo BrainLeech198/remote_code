@@ -14,7 +14,8 @@ import secrets
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from ..core.ports import LocalServer
 from urllib.parse import parse_qs, urlsplit
 
 from ..core import envelope, manifest
@@ -332,7 +333,7 @@ def create_server(port=8765, token=None, host="127.0.0.1",
     """创建被控端服务实例。"""
     if not token:
         raise ValueError("agent token is required")
-    server = ThreadingHTTPServer((host, port), AgentHandler)
+    server = LocalServer((host, port), AgentHandler)
     server.agent_token = token
     server.provider = get_provider()
     server.auth = AuthorizationStore(on_pair_request, on_approval_request)

@@ -70,3 +70,16 @@ remote_project_info 显示项目和授权状态。remote_project_list 分页列�
 B 要执行项目任务时点击「登记项目任务」，选择目录、任务名称、CMD 或 PowerShell，并核对完整命令后确认。一次登记一个任务。B 可撤销任务或停止共享。工作目录用于解析相对路径，命令仍以 B 的当前 Windows 用户权限运行。超时或撤销时，任务派生的进程可能继续运行。
 
 测试点击时由 B 先开启专用测试窗。A 先用 `remote_test_screenshot`，取返回的 frame 和图内坐标交给 `remote_test_click`，再截图确认计数。关闭窗口可撤销这类操作。
+
+## 本机端口冲突
+
+本机 Codex MCP 走标准输入输出，不需要额外开放 HTTP 端口。在被控端「共享与授权」上方或本机代理界面修改端口，运行中先停止服务。端口冲突时选择自动分配，或取消后手动填写。控制端的手动地址要填写被控端实际显示的端口。
+
+源码启动的独立本机 HTTP 服务支持以下方式。默认只绑定回环地址，只有指定 `--auto-port` 才会在固定端口不可用时自动改用空闲端口。端口 0 直接交由系统分配。请根据启动输出更新 HTTP 客户端地址。
+
+```powershell
+python -m remotectl api --port 8790 --auto-port
+python -m remotectl serve --port 0
+```
+
+仅使用 LAN MCP 时无需启动上述两个 HTTP 服务。

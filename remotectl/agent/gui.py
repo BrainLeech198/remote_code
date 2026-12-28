@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .runtime import AgentRuntime
-from ..core import session
+from ..core import session, ports
 
 
 class AgentGUI:
@@ -46,7 +46,8 @@ class AgentGUI:
         config.pack(fill="x")
         ttk.Label(config, text="端口（0 自动）").pack(side="left")
         self.port_var = tk.StringVar(value=str(self.initial_port))
-        ttk.Entry(config, textvariable=self.port_var, width=8).pack(side="left", padx=(4, 12))
+        self.port_entry = ttk.Entry(config, textvariable=self.port_var, width=8)
+        self.port_entry.pack(side="left", padx=(4, 12))
         self.tunnel_var = tk.BooleanVar(value=self.initial_tunnel)
         ttk.Checkbutton(config, text="同时启动 Cloudflare 隧道",
                         variable=self.tunnel_var).pack(side="left")
@@ -267,15 +268,19 @@ class AgentGUI:
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         try:
-            self.runtime.start()
+            self.runtime.start(fallback=lambda: messagebox.askyesno(
+                "端口不可用", f"端口 {port} 已被占用或受限。是否自动分配？取消后可手动修改。", parent=self.root))
         except OSError as exc:
             self.stop()
-            messagebox.showerror("启动失败", f"{exc}\n请修改端口，或输入 0 自动分配。")
+            if not ports.conflict(exc) or not port:
+                messagebox.showerror("启动失败", str(exc))
             return
+        self.port_entry.configure(state="disabled")
         self.port_var.set(str(self.runtime.port))
         self._refresh_pending()
 
     def stop(self):
+        self.port_entry.configure(state="normal")
         if self.runtime is not None:
             self.runtime.stop()
             self.runtime = None

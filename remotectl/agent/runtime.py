@@ -8,7 +8,7 @@ import time
 
 from . import tunnel
 from .server import create_server
-from ..core import session
+from ..core import session, ports
 
 
 class AgentRuntime:
@@ -37,16 +37,16 @@ class AgentRuntime:
     def _status(self, text):
         self.on_status(text)
 
-    def start(self):
+    def start(self, fallback=lambda: False):
         """启动本地服务；如启用隧道则异步等待 URL。"""
         if self.server is not None:
             return self.url
         self._stop_event.clear()
-        self.server = create_server(
-            port=self.port, token=self.token,
-            on_pair_request=self.on_pair_request,
-            on_approval_request=self.on_approval_request,
-        )
+        def listen(port):
+            return create_server(port=port, token=self.token, on_pair_request=self.on_pair_request,
+                                 on_approval_request=self.on_approval_request)
+
+        self.server = ports.bind_local(listen, self.port, fallback)
         self.port = self.server.server_address[1]
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()

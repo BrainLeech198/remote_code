@@ -11,6 +11,7 @@ import argparse
 import sys
 
 from . import __version__
+from .core.ports import add_port
 from .agent.serve import run_serve
 from .controller.cli import register_controller
 
@@ -45,7 +46,7 @@ def build_parser():
     common.add_argument("--pretty", action="store_true", help="缩进输出 JSON")
 
     serve_parser = subparsers.add_parser("serve", help="以被控端身份启动本机命令服务")
-    serve_parser.add_argument("--port", type=int, default=8765)
+    add_port(serve_parser, 8765)
     serve_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
     serve_parser.add_argument("--tunnel", action="store_true", help="同时启动 Cloudflare 临时隧道")
     serve_parser.set_defaults(func=run_serve)
@@ -53,7 +54,7 @@ def build_parser():
     gui_parser = subparsers.add_parser("gui", help="启动图形界面（被控端或控制端）")
     gui_parser.add_argument("--role", choices=["agent", "controller"], default="agent",
                             help="界面角色：agent=被控端，controller=控制端")
-    gui_parser.add_argument("--port", type=int, default=8765)
+    add_port(gui_parser, 8765, fallback=False)
     gui_parser.add_argument("--token", help="指定 token；省略时使用用户目录中的 token")
     gui_parser.add_argument("--tunnel", action="store_true", help="被控端同时启动 Cloudflare 隧道")
     gui_parser.set_defaults(func=_run_gui)

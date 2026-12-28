@@ -6,7 +6,9 @@
 
 import hmac
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import sys
+from http.server import BaseHTTPRequestHandler
+from ..core import ports
 from types import SimpleNamespace
 
 from ..core import envelope, manifest, session
@@ -118,14 +120,19 @@ class ControllerAPIHandler(BaseHTTPRequestHandler):
 
 
 def create_api_server(port=8790, api_token=None, host="127.0.0.1"):
-    server = ThreadingHTTPServer((host, port), ControllerAPIHandler)
+    server = ports.LocalServer((host, port), ControllerAPIHandler)
     server.api_token = api_token
     return server
 
 
 def run_api(args):
-    server = create_api_server(port=args.port, api_token=args.api_token)
-    print("controller api: http://127.0.0.1:%d" % args.port, flush=True)
+    try:
+        server = ports.bind_local(lambda port: create_api_server(port=port, api_token=args.api_token),
+                                  args.port, lambda: getattr(args, "auto_port", False))
+    except OSError as exc:
+        print(ports.failure(args.port, exc), file=sys.stderr)
+        return 1
+    print("controller api: http://127.0.0.1:%d" % server.server_address[1], flush=True)
     print("endpoints: /api/manifest /api/health /api/capabilities /api/action "
           "/api/exec /api/session /api/sessions", flush=True)
     if args.api_token:

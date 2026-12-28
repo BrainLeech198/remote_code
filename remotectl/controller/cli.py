@@ -9,6 +9,7 @@ import json
 import os
 import uuid
 
+from ..core.ports import add_port
 from ..core import envelope, manifest, session
 from .client import RemoteClient, request_pair, wait_for_pair
 
@@ -319,7 +320,7 @@ def register_controller(subparsers, common):
 
     api_parser = subparsers.add_parser("api", parents=[common],
                                        help="启动本地 HTTP 控制 API（供 HTTP 型 agent 调用）")
-    api_parser.add_argument("--port", type=int, default=8790)
+    add_port(api_parser, 8790)
     api_parser.add_argument("--api-token", default=None,
                             help="可选：要求本地 API 请求带 X-Token")
     api_parser.set_defaults(func=_api_handler)
