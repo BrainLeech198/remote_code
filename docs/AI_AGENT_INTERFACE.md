@@ -291,3 +291,10 @@ python -m remotectl tools --format schema --raw
 - `remote_task_output(task_id, offset)` 可以在执行期间读取输出，偏移按字符计算。每页最多各 4096 个字符，每路最多保留 64 KiB 原始输出。注意输出可能含敏感信息。
 - `remote_cancel_task(task_id)` 请求终止受管进程。请查询最终状态。已发生的键鼠操作和外部程序行为无法回滚。
 - 所有工具均需传入原 session_id。提交响应丢失时只查询原任务。结果未知时禁止自动重放。任务记录保存在被控端当前共享会话内，授权撤销或进程退出后不能再查询。每个会话最多登记 2048 个编号。旧固定入口和旧版项目任务接口没有这项去重保证。
+
+### 0.4.0 目录、桌面与操作记录
+
+- `remote_list_tree(path)` 递归浏览，最多 500 项。`remote_compare_directory(path,destination)` 对比远程与本地目录。`remote_download_directory` 和 `remote_upload_directory` 使用单文件复制的同名参数，可设置 compressed。`remote_download_files(paths,destination)` 可批量下载最多 100 个文件。查询 transfer_id 查看任务状态，调用查询成功不代表传输成功，请检查 data.state、error_code 和 result。
+- `remote_list_displays` 返回显示器边界。`remote_screenshot` 可设置 display_id、max_width、quality。`remote_screenshot_region` 还需要 region 数组，顺序为显示器内的左、上、宽、高，按物理像素计算。点击、滚动和拖动均使用返回的 frame 和图像坐标。滚动用 remote_scroll 的 delta，拖动用 remote_drag 的 x2 和 y2。FRAME_EXPIRED 后重新截图。
+- `remote_operation_history` 仅返回当前会话已认证操作的近期元数据，最多 50 条。`remote_operation_status(request_id)` 按被控端记录编号查询，受本机历史容量限制。受管任务可用提交时的 request_id 查询。普通工具外层调用编号不一定等于远端记录编号。空列表不能证明操作没有发生。
+- 动态查询一般返回 ok、session_id、request_id、status、elapsed_ms、timing、data、error。未知耗时为 null。图像、旧工具保留原响应格式。证书变化或权限错误应停止并请求人工核对。状态检查通过也不代表后续操作必定成功。

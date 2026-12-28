@@ -18,21 +18,21 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m remotectl desktop
 ```
 
-仅在双方同意的隔离测试环境使用。两端选择局域网和可互访的私网接口，按需启用共享与发现。A 右键 B 请求连接，也可手动填地址。双方核对完整指纹和配对码，B 确认方向与权限后批准。A 使用新建的临时会话名配置 MCP 客户端的标准输入输出进程，例如
+仅在双方同意的隔离测试环境使用。两端选择局域网和可互访的私网接口，按需启用共享与发现。A 右键 B 请求连接，也可手动填地址。双方核对完整指纹和配对码，B 确认方向与权限后批准。A 在「MCP 接入」接入所选会话。源码运行动态入口的命令如下。
 
 ```powershell
-.\.venv\Scripts\python.exe -m remotectl mcp --profile demo-b --lan
+.\.venv\Scripts\python.exe -m remotectl mcp --sessions --lan
 ```
 
 关闭发现仍可能保留监听。结束时在 B 停止共享，若提示未确认则重试，确认旧会话无法再次查询。详细说明见[开发与验收](docs/development.md)。
 
-B 端在待批准请求中选择“允许连续远程操作”后，A 的 LAN MCP 才会提供 `remote_exec`、`remote_screenshot`、`remote_click`、`remote_type` 和 `remote_key`。命令以 B 当前 Windows 用户权限运行，单次最长 300 秒并返回输出、错误和退出码；启动后台程序请用 PowerShell `Start-Process`。B 可点“停止远程操作”保留配对状态，或点“停止共享”撤销整个会话。截屏返回图像和 frame，点击必须引用这张图的 frame 与图像坐标。
+A 调用 remote_list_sessions 核对目标，并显式传入 session_id。B 端按动作授权后，A 才能在授权范围内调用 `remote_exec`、`remote_screenshot`、`remote_click`、`remote_type` 和 `remote_key`。命令以 B 当前 Windows 用户权限运行，单次最长 300 秒并返回输出、错误和退出码；启动后台程序请用 PowerShell `Start-Process`。B 可点“停止远程操作”保留配对状态，或点“停止共享”撤销整个会话。截屏返回图像和 frame，点击必须引用这张图的 frame 与图像坐标。
 
 `remote_exec` 是当前 Windows 账号权限下的通用 PowerShell 执行入口，无法从任意命令中可靠识别并隔离会触发硬件的脚本。不要用远程命令执行归位、转电机或烧录；这些操作仍须由你在一体机现场确认。
 
 ## 安装包与版本
 
-当前为源码审查版本，双机试用与正式发布尚待验收。便携桌面包不包含 Codex 或 MCP。参见[版本与发布约定](docs/release-versioning.md)。
+[v0.4.0 预发布版](https://github.com/BrainLeech198/remote_code/releases/tag/v0.4.0) 包含 Windows x64 安装包与便携包，两者都附带 MCP，不附带 Codex。详见[更新日志](CHANGELOG.md)和[测试及已知问题](docs/TEST-0.4.0.md)。参见[版本与发布约定](docs/release-versioning.md)。
 
 ## 原有跨网络模式
 

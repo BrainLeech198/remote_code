@@ -10,4 +10,4 @@
   - 所有输出统一使用 envelope.JSON 信封，便于 AI agent 解析
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
