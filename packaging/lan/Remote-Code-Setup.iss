@@ -17,6 +17,12 @@ Source: "..\..\dist\RemoteCode\RemoteCtl\*"; DestDir: "{app}\RemoteCtl"; Flags: 
 Source: "..\..\dist\RemoteCode\RemoteCode-MCP\*"; DestDir: "{app}\RemoteCode-MCP"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\..\docs\QUICKSTART.md"; DestDir: "{app}"; Flags: ignoreversion
 
+; Replace the previous application payload before copying this version.
+; Keep user state outside these two program-only directories.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\RemoteCtl"
+Type: filesandordirs; Name: "{app}\RemoteCode-MCP"
+
 [Icons]
 Name: "{userdesktop}\Remote Code"; Filename: "{app}\RemoteCtl\RemoteCtl.exe"
 Name: "{group}\Remote Code"; Filename: "{app}\RemoteCtl\RemoteCtl.exe"

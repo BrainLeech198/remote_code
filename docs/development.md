@@ -68,4 +68,4 @@ Compress-Archive -Path dist/RemoteCode -DestinationPath $zip
 "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
 ```
 
-保留 RemoteCtl 和 RemoteCode-MCP 两个同级目录。安装版用 Inno Setup 编译，版本从 Python 包读取。在同一 PowerShell 窗口执行 `ISCC.exe "/DRemoteCodeVersion=$version" packaging/lan/Remote-Code-Setup.iss`。旧版仅被控端构建见 [Agent 说明](../packaging/lan/README.md)。本地打包与解压启动不代表双机验证完成。
+保留 RemoteCtl 和 RemoteCode-MCP 两个同级目录。安装版用 Inno Setup 编译，版本从 Python 包读取；升级目录、固定 AppId 和发布附件流程见[版本与发布约定](release-versioning.md)。旧版仅被控端构建见 [Agent 说明](../packaging/lan/README.md)。本地打包与解压启动不代表双机验证完成。
