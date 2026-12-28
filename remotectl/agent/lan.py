@@ -18,6 +18,11 @@ from . import remote_control, audit
 from concurrent.futures import Future, TimeoutError
 
 
+CONTROL_ACTIONS = frozenset({"exec", "screen", "click", "type", "key"})
+DURATIONS = {"15 分钟": 900, "30 分钟": 1800, "1 小时": 3600, "4 小时": 14400,
+             "直到停止共享": None}
+
+
 class Pairing:
     def __init__(self):
         self.lock = threading.RLock()
@@ -35,6 +40,8 @@ class Pairing:
         self.shell_slot = threading.Lock()
         self.test_window = None
         self.window_request = None
+        self.paused = False
+        self.actions = frozenset()
         self.remote_control = False
         self.screen_frame = None
         self.active_commands = set()
@@ -70,6 +77,7 @@ class Pairing:
             self.token = None
             self.expires = 0
             self.claim_deadline = None
+            self.paused = False
             self.partner_name = None
             self.shared_file = None
             self.diagnostic_app = None
@@ -95,7 +103,7 @@ class Pairing:
                                    "display_name": display_name}
             return {"id": ident, "secret": secret, "code": code}
 
-    def decide(self, ident, code, allow, remote_control=False):
+    def decide(self, ident, code, allow, remote_control=False, *, actions=None, duration=3600):
         with self.lock:
             self._expire_session()
             self._prune()
@@ -106,13 +114,21 @@ class Pairing:
                 raise ValueError("核对码错误")
             if type(remote_control) is not bool or (remote_control and not allow):
                 raise ValueError("远程操作授权无效")
+            if duration not in DURATIONS.values():
+                raise ValueError("授权时长无效")
+            allowed = CONTROL_ACTIONS if actions is None else frozenset(actions)
+            if not allowed <= CONTROL_ACTIONS or (remote_control and not allowed):
+                raise ValueError("权限范围无效")
             item["state"] = "approved" if allow else "rejected"
             if allow:
                 self.metrics = Metrics()
                 self.audit_session = secrets.token_hex(8)
                 self.partner_name = item.get("display_name") or "未提供名称"
                 self.token = secrets.token_urlsafe(32)
-                self.expires = min(time.time() + 3600, self.expires or float("inf"))
+                self.paused = False
+                self.actions = allowed if remote_control else frozenset()
+                # Finite JSON timestamp for the lifetime of this in-memory share.
+                self.expires = time.time() + duration if duration else 253402300799
                 # An approval abandoned by the controller must not reserve the
                 # device beyond the original pairing request's lifetime.
                 self.claim_deadline = item["expires"]
@@ -121,7 +137,9 @@ class Pairing:
                     if key != ident:
                         other["state"] = "rejected"
 
-            self.event("权限变更", ("连续远程操作" if remote_control else "仅状态") if allow else "拒绝配对",
+            scope = ", ".join(sorted(self.actions)) or "仅状态"
+            lifetime = f"{duration} 秒" if duration else "直到停止共享"
+            self.event("权限变更", f"{scope} · {lifetime}" if allow else "拒绝配对",
                        "成功" if allow else "已拒绝")
 
     def claim(self, ident, secret):
@@ -147,6 +165,33 @@ class Pairing:
             self._expire_session()
             return bool(self.active and self.token and time.time() < self.expires
                         and hmac.compare_digest(self.token, token or ""))
+
+    def permits(self, token, action):
+        with self.lock:
+            return (self.authorized(token) and not self.paused and self.remote_control
+                    and isinstance(action, str) and action in self.actions)
+
+    def set_paused(self, paused):
+        with self.lock:
+            if not self.authorized(self.token) or self.claim_deadline is not None:
+                raise ValueError("没有有效会话")
+            self.paused = paused
+            self.screen_frame = None
+            self.event("权限变更", "暂停新操作" if paused else "恢复原有权限")
+
+    def cancel_commands(self):
+        with self.lock:
+            count = 0
+            for process in tuple(self.active_commands):
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                        count += 1
+                except OSError:
+                    self.event("操作取消", "未能停止受管进程", "失败")
+            if count:
+                self.event("操作取消", f"已向 {count} 个受管进程请求终止")
+            return count
 
     def revoke(self):
         with self.lock:
@@ -177,12 +222,8 @@ class Pairing:
                 self.event("权限变更", "停止远程操作")
             self.remote_control = False
             self.screen_frame = None
-            for process in tuple(self.active_commands):
-                try:
-                    if process.poll() is None:
-                        process.terminate()
-                except OSError:
-                    pass
+            self.actions = frozenset()
+            self.cancel_commands()
 
     def visible(self):
         with self.lock:
@@ -252,6 +293,10 @@ class Handler(BaseHTTPRequestHandler):
                                        cwd=audit.clean(str(pairing.project_task.directory)))
                 else:
                     details = {"kind": details["kind"]}
+                if pairing.paused and self.path not in (
+                        "/lan/health", "/lan/status", "/lan/heartbeat", "/lan/revoke",
+                        "/lan/pair", "/lan/claim"):
+                    raise remote_control.RemoteControlError("paused")
             journal.change(ticket, "等待执行", **details)
             journal.change(ticket, "正在执行")
             if self.path == "/lan/pair" and (not data or set(data) == {"display_name"}):
@@ -397,12 +442,15 @@ class Handler(BaseHTTPRequestHandler):
                     metrics = self.metrics.snapshot()
                     metrics["active"] -= 1
                     metrics.pop("peer")
-                    result = {"protocol": 1, "metrics": metrics, "permissions": {
-                        "health": True, "desktop": pairing.remote_control, "shell": pairing.remote_control,
+                    result = {"protocol": 1, "metrics": metrics, "paused": pairing.paused, "permissions": {
+                        "health": True, "desktop": bool(pairing.actions & {"click", "key", "type"}),
+                        "shell": "exec" in pairing.actions, **{a: a in pairing.actions for a in CONTROL_ACTIONS},
                         "shared_file": pairing.shared_file is not None,
                         "project_read": pairing.project_access is not None and not pairing.project_access.paused,
                         "project_task": pairing.project_task is not None, "shell_checks": pairing.shell_checks is not None,
                         "app_status": pairing.diagnostic_app is not None, "test_window": pairing.test_window is not None}}
+                    if pairing.paused:
+                        result["permissions"] = {k: k == "health" for k in result["permissions"]}
             elif self.path == "/lan/heartbeat" and set(data) == {"previous_ms"}:
                 previous = data["previous_ms"]
                 if previous is not None and (type(previous) not in (int, float) or not 0 <= previous <= 60000):
@@ -416,7 +464,8 @@ class Handler(BaseHTTPRequestHandler):
                         self.metrics.peer = self.client_address[0]
                     info = self.metrics.snapshot()
                     info["active"] -= 1
-                    result = {"protocol": 1, "metrics": info, "control": pairing.remote_control,
+                    result = {"protocol": 1, "metrics": info, "control": pairing.remote_control and not pairing.paused,
+                              "paused": pairing.paused,
                               "session": pairing.audit_session, "expires": pairing.expires}
             elif self.path == "/lan/health" and not data:
                 with pairing.lock:

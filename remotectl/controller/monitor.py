@@ -52,7 +52,7 @@ class Monitor:
                        "up": remote["down"], "down": remote["up"]}
         if self.attempt:
             self.recoveries += 1
-        self.status = "已授权" if self.control else "已连接"
+        self.status = "已暂停" if reply.get("paused") else ("已授权" if self.control else "已连接")
         self.reason = ""
         self.attempt = self.next_at = 0
 
@@ -94,6 +94,6 @@ class Monitor:
         for key in ("sent", "received", "up", "down", "active", "requests", "failures"):
             if key in self.remote:
                 values[key] = self.remote[key]
-        if self.status not in ("已授权", "已连接"):
+        if self.status not in ("已授权", "已连接", "已暂停"):
             values.update(up=None, down=None, active=None, rtt=None)
         return values

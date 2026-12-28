@@ -66,10 +66,10 @@ def status(record):
             raise ValueError()
         values[key] = value
     permissions = {key: response["permissions"].get(key) is True for key in (
-        "health", "desktop", "shell", "shared_file", "project_read", "project_task",
+        "health", "desktop", "shell", "screen", "click", "key", "type", "exec", "shared_file", "project_read", "project_task",
         "shell_checks", "app_status", "test_window")}
     return {"online": True, "mcp_ready": True, "protocol": 1, "permissions": permissions,
-            "metrics": values, "remaining_seconds": max(0, int(record["expires"] - time.time()))}
+            "metrics": values, "paused": response.get("paused") is True, "remaining_seconds": max(0, int(record["expires"] - time.time()))}
 
 
 async def call(name, arguments, explicit_null):

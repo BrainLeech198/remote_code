@@ -35,9 +35,9 @@ def _provider():
     return provider
 
 
-def _check_grant(pairing, token):
+def _check_grant(pairing, token, action):
     with pairing.lock:
-        if not pairing.authorized(token) or not pairing.remote_control:
+        if not pairing.permits(token, action):
             raise RemoteControlError("unauthorized")
 
 
@@ -76,7 +76,7 @@ def _exec(pairing, token, data):
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             # Serialize launch and registration with local revocation.
             with pairing.lock:
-                _check_grant(pairing, token)
+                _check_grant(pairing, token, "exec")
                 process = subprocess.Popen(
                     ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
                     cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
@@ -98,7 +98,7 @@ def _exec(pairing, token, data):
                     pairing.active_commands.discard(process)
             out, out_truncated = _read_output(stdout)
             err, err_truncated = _read_output(stderr)
-        _check_grant(pairing, token)
+        _check_grant(pairing, token, "exec")
         return {"command": command, "cwd": cwd, "exit_code": exit_code,
                 "stdout": out, "stderr": err, "timed_out": timed_out,
                 "truncated": out_truncated or err_truncated,
@@ -140,7 +140,7 @@ def _screen(pairing, token, data):
         "screen_width": int(resolution["width"]), "screen_height": int(resolution["height"]),
     }
     with pairing.lock:
-        if not pairing.authorized(token) or not pairing.remote_control:
+        if not pairing.permits(token, "screen"):
             raise RemoteControlError("unauthorized")
         pairing.screen_frame = captured
     return {**captured, "mime": "image/jpeg", "base64": image["base64"]}
@@ -153,20 +153,26 @@ def _click(pairing, token, data):
     if (not isinstance(frame, str) or not 16 <= len(frame) <= 64
             or not _integer(x, 0, 20000) or not _integer(y, 0, 20000)):
         raise RemoteControlError("bad_request")
+    provider = _provider()
+    resolution = provider.resolution()
     with pairing.lock:
-        if not pairing.authorized(token) or not pairing.remote_control:
+        if not pairing.permits(token, "click"):
             raise RemoteControlError("unauthorized")
         captured = pairing.screen_frame
         if (not captured or captured["frame"] != frame
                 or time.monotonic() - captured["at"] > FRAME_TTL):
             raise RemoteControlError("frame_expired")
+        if any(resolution.get(k, 0) != captured["screen_" + k] for k in ("x", "y", "width", "height")):
+            pairing.screen_frame = None
+            raise RemoteControlError("frame_expired")
         if x >= captured["image_width"] or y >= captured["image_height"]:
             raise RemoteControlError("bad_request")
-        actual_x = captured["screen_x"] + round(x * captured["screen_width"] / captured["image_width"])
-        actual_y = captured["screen_y"] + round(y * captured["screen_height"] / captured["image_height"])
-        provider = _provider()
+        actual_x = captured["screen_x"] + min(captured["screen_width"] - 1,
+            round(x * captured["screen_width"] / captured["image_width"]))
+        actual_y = captured["screen_y"] + min(captured["screen_height"] - 1,
+            round(y * captured["screen_height"] / captured["image_height"]))
         result = provider.click(actual_x, actual_y, count=1)
-    _check_grant(pairing, token)
+    _check_grant(pairing, token, "click")
     return {"frame": frame, "image_x": x, "image_y": y, **result}
 
 
@@ -178,9 +184,9 @@ def _keyboard(pairing, token, data, action):
     if not isinstance(value, str) or not value or len(value) > MAX_TEXT_LENGTH:
         raise RemoteControlError("bad_request")
     provider = _provider()
-    _check_grant(pairing, token)
+    _check_grant(pairing, token, action)
     result = provider.type_text(value) if action == "type" else provider.key(value)
-    _check_grant(pairing, token)
+    _check_grant(pairing, token, action)
     return result
 
 
@@ -188,8 +194,8 @@ def execute(pairing, token, data):
     """Run one of the four locally approved control capabilities."""
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise RemoteControlError("bad_request")
-    _check_grant(pairing, token)
     action = data["action"]
+    _check_grant(pairing, token, action)
     try:
         if action == "exec":
             return _exec(pairing, token, data)

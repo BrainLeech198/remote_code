@@ -14,12 +14,18 @@ from .codex_setup import connect_codex
 from pathlib import Path
 from .agent.test_window import render, screenshot, WIDTH, HEIGHT
 
-from .agent.lan import Service
+from .agent.lan import Service, DURATIONS, CONTROL_ACTIONS
+from .control_bar import ControlBar
 from .audit_view import AuditView
 from .network_view import NetworkView
 from .controller.lan import Controller
 from .core import lan, ports
 from .core.lan_discovery import Discovery
+
+
+ACTION_LABELS = {"screen": "截图", "click": "点击", "key": "快捷键", "type": "输入", "exec": "Shell"}
+PRESETS = {"status": frozenset(), "control": CONTROL_ACTIONS, "observe": {"screen"},
+           "desktop": CONTROL_ACTIONS - {"exec"}}
 
 
 class PairDialog:
@@ -144,6 +150,9 @@ class LanPage:
         self.stop_control_button = ttk.Button(session, text="停止远程操作",
                                               command=self.stop_remote_control, state="disabled")
         self.stop_control_button.pack(side="right")
+        self.pause_button = ttk.Button(session, text="暂停操作", command=self.toggle_pause, state="disabled")
+        self.pause_button.pack(side="right", padx=4)
+        self.bar = ControlBar(self)
         ttk.Label(session, textvariable=self.remote_control_status, wraplength=430).pack(side="left")
         self.tabs = ttk.Notebook(self.frame)
         self.tabs.pack(fill="both", expand=True)
@@ -171,11 +180,23 @@ class LanPage:
         scopes = ttk.Frame(self.sharing)
         scopes.pack(fill="x", pady=(5, 0))
         self.scope_buttons = []
-        for label, value in (("仅查询状态", "status"), ("连续远程操作", "control")):
+        for label, value in (("仅状态", "status"), ("完全控制", "control"), ("观察", "observe"),
+                             ("桌面协作", "desktop"), ("自定义", "custom")):
             button = ttk.Radiobutton(scopes, text=label, value=value, variable=self.pairing_scope,
                                      state="disabled")
             button.pack(side="left", padx=3)
             self.scope_buttons.append(button)
+        self.duration = ttk.Combobox(scopes, values=list(DURATIONS), width=13, state="readonly")
+        self.duration.set("1 小时")
+        self.duration.pack(side="right")
+        custom = ttk.Frame(self.sharing)
+        custom.pack(fill="x")
+        ttk.Label(custom, text="自定义范围").pack(side="left")
+        self.custom = {}
+        for action, label in ACTION_LABELS.items():
+            self.custom[action] = tk.BooleanVar()
+            ttk.Checkbutton(custom, text=label, variable=self.custom[action],
+                            command=lambda: self.pairing_scope.set("custom")).pack(side="left")
         control_buttons = ttk.Frame(self.sharing)
         control_buttons.pack(fill="x", pady=8)
         self.decision_buttons = []
@@ -365,6 +386,8 @@ class LanPage:
             update(self.status, "无法确认共享已停止，请重试停止共享")
             return False
         self.bound_ip = None
+        if hasattr(self, "bar"):
+            self.bar.close()
         update(self.fingerprint, "共享启动后显示")
         update(self.status, "共享已停止，授权已撤销；部分资源清理失败" if errors
                else "共享已停止，授权已撤销")
@@ -379,6 +402,9 @@ class LanPage:
         if self.selected_request != request:
             self.selected_request = request
             self.pairing_scope.set("status")
+            self.duration.set("1 小时")
+            for value in self.custom.values():
+                value.set(False)
         state = "normal" if request else "disabled"
         for button in self.decision_buttons + self.scope_buttons:
             button.configure(state=state)
@@ -413,13 +439,40 @@ class LanPage:
         self.request_status.set(status)
         self.update_decision_buttons()
 
-    def confirm_remote_control(self, code):
+    def grant_selection(self):
+        mode = self.pairing_scope.get()
+        duration = self.duration.get() if hasattr(self, "duration") else "1 小时"
+        actions = PRESETS.get(mode)
+        if actions is None:
+            actions = {action for action, enabled in self.custom.items() if enabled.get()}
+            if not actions:
+                raise ValueError("请选择至少一项权限")
+        return frozenset(actions), duration
+
+    def confirm_remote_control(self, code, actions, duration):
+        names = "、".join(label for key, label in ACTION_LABELS.items() if key in actions)
         return messagebox.askyesno(
-            "允许连续远程操作",
-            f"请再次核对六位码 {code}。\n"
-            "授权后，对方可在本次会话内连续执行命令、查看屏幕、点击和输入键盘。\n"
-            "命令以本机 Windows 账号权限运行。归位、转电机和烧录仍由你现场确认。\n\n"
-            "允许最长 1 小时，或直到你点“停止远程操作 / 停止共享”。")
+            "确认本次授权",
+            f"核对码 {code} · {duration}\n允许 {names}。\n"
+            "Shell 能以当前账号访问项目以外的内容。键鼠操作也可能启动程序。\n"
+            "暂停只阻止新操作。断开连接不能保证停止硬件，请保留独立急停措施。")
+
+    def toggle_pause(self):
+        server = self.service.server
+        if server:
+            pairing = server.pairing
+            try:
+                pairing.set_paused(not pairing.paused)
+            except ValueError as exc:
+                self.status.set(str(exc))
+                return
+            self.status.set("已暂停新操作，正在执行的任务可能继续" if pairing.paused else "已恢复原有权限")
+            self.pause_button.configure(text="恢复操作" if pairing.paused else "暂停操作")
+
+    def cancel_commands(self):
+        if self.service.server:
+            count = self.service.server.pairing.cancel_commands()
+            self.status.set(f"已请求终止 {count} 个受管命令。外部程序和硬件可能继续运行。")
 
     def decide(self, allow):
         try:
@@ -432,15 +485,17 @@ class LanPage:
             server, ident, code = request
             if server is not self.service.server:
                 raise ValueError("共享已更新，请重新选择")
-            remote_control = allow and self.pairing_scope.get() == "control"
+            actions, duration = self.grant_selection() if allow else (frozenset(), "1 小时")
+            remote_control = bool(actions)
             if remote_control:
-                if not self.confirm_remote_control(code):
+                if not self.confirm_remote_control(code, actions, duration):
                     return
                 if (request != self.get_selected_request() or server is not self.service.server
-                        or self.pairing_scope.get() != "control"):
+                        or self.grant_selection() != (actions, duration)):
                     messagebox.showinfo("配对", "请求已变化或过期，请重新核对")
                     return
-            server.pairing.decide(ident, code, allow, remote_control=remote_control)
+            server.pairing.decide(ident, code, allow, remote_control=remote_control,
+                                  actions=actions, duration=DURATIONS[duration])
             self.refresh_requests()
         except ValueError as exc:
             messagebox.showerror("配对", str(exc))
@@ -773,16 +828,24 @@ class LanPage:
                               and pairing.remote_control)
         if pairing and pairing.claim_deadline is not None:
             self.remote_control_status.set("已批准 · 等待对方领取会话")
+        elif pairing and pairing.paused:
+            self.remote_control_status.set(f"已暂停新操作 · {pairing.partner_name}")
         elif control_active:
-            remaining = max(0, int(pairing.expires - time.time()))
+            remaining = ("直到停止共享" if pairing.expires > 10**11 else
+                         f"剩余 {max(0, int(pairing.expires - time.time()))} 秒")
+            names = "、".join(v for k, v in ACTION_LABELS.items() if k in pairing.actions)
             self.remote_control_status.set(
-                f"连续远程操作：已授权 · {pairing.partner_name or '已配对设备'} · 剩余 {remaining} 秒")
+                f"已授权 {names} · {pairing.partner_name} · {remaining}")
         else:
             if pairing and pairing.authorized(pairing.token):
                 self.remote_control_status.set(f"已配对 · {pairing.partner_name or '未提供名称'} · 未开启连续远程操作")
             else:
                 self.remote_control_status.set("尚未配对")
         self.stop_control_button.configure(state="normal" if control_active else "disabled")
+        self.pause_button.configure(text="恢复操作" if pairing and pairing.paused else "暂停操作",
+                                    state="normal" if pairing and pairing.token and not pairing.claim_deadline
+                                    else "disabled")
+        self.bar.render(pairing)
         app = pairing.diagnostic_app if pairing and pairing.authorized(pairing.token) else None
         self.app_label.configure(text="诊断已共享 · " + app[0] if app else "未登记应用")
         shared = pairing.shared_file if pairing and pairing.authorized(pairing.token) else None
