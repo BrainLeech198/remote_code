@@ -272,3 +272,13 @@ python -m remotectl tools --format schema --raw
 | remote_reconnect、remote_diagnostics | 用原证书重新发起一次只读状态查询，不重放操作 |
 
 状态查询要求对端支持 LAN 状态协议 1。旧端拒绝时先核对版本，固定入口可继续用 remote_health。会话列表可能包含被控端已撤销但本机尚未删除的会话，必须检查状态才能认定在线。服务端仍会逐次检查实际授权。
+
+### 动态入口的文件工具
+
+所有调用显式传 `session_id`，路径使用相对目录的正斜线写法。先检查 `remote_get_permissions` 中的 `file_read` 和 `file_write`。能力仅表示被控端授权。本地收发还需控制端在文件管理页面单独授权。
+
+- `remote_list_directory(path, offset)` 分页列目录，根目录为 `.`。
+- `remote_file_info(path)` 和 `remote_file_hash(path)` 返回大小、修改时间和 SHA-256。
+- `remote_compare_files(path, destination)` 比较远程 path 和本地 destination。
+- `remote_download_file(path, destination, overwrite)` 和 `remote_upload_file(path, destination, overwrite)` 以源端相对路径和目标端相对路径创建后台任务，默认拒绝覆盖。
+- `remote_transfer_status(transfer_id)` 查询该进程内任务的状态、字节、速率和校验结果。`remote_cancel_transfer(transfer_id)` 请求在下一检查点取消。任务编号仅在当前 MCP 进程中有效，分块文件保留在磁盘上。

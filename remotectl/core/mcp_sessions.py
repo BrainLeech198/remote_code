@@ -84,3 +84,40 @@ def catalog():
         entry["selected"] = entry["selected"] == latest
         entry["online"] = None
     return items
+
+
+def folder_access(ref, folder=None, remote_grant=None):
+    """Grant a specific local directory to one enrolled MCP session, or revoke it."""
+    root = directory()
+    path = root / (ref.session_id + ".folder")
+    if folder is None:
+        path.unlink(missing_ok=True)
+        return
+    resolve(ref.session_id)
+    stat = folder.project.root.stat()
+    import psutil
+    entry = {"session_id": ref.session_id, "root": str(folder.project.root),
+             "pid": os.getpid(), "created": psutil.Process().create_time(), "remote": remote_grant,
+             "identity": [stat.st_dev, stat.st_ino], "grant": folder.grant}
+    blob = lan.protect(json.dumps(entry).encode())
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as stream:
+        temp = Path(stream.name)
+        stream.write(blob)
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def local_folder(ref):
+    path = directory() / (ref.session_id + ".folder")
+    entry = json.loads(lan.protect(path.read_bytes(), decrypt=True))
+    import psutil
+    try:
+        if psutil.Process(entry["pid"]).create_time() != entry["created"]:
+            raise ValueError("授权进程已变化")
+    except psutil.Error:
+        raise ValueError("授权进程已退出") from None
+    if entry["session_id"] != ref.session_id:
+        raise ValueError("授权不匹配")
+    return entry

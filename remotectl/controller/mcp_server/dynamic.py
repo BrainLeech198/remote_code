@@ -10,7 +10,8 @@ import time
 from mcp import types
 
 from ...core import lan, mcp_sessions
-from . import tools
+from . import tools, files
+from ...agent.transfer import TransferError
 
 LIST = {"remote_list_sessions": "列出本机明确接入 Codex 的未过期会话。在线状态请单独检查。",
         "remote_list_devices": "列出已接入设备的会话与证书指纹。设备重启可能更换指纹。"}
@@ -32,6 +33,9 @@ HINTS = {
     "NETWORK_UNREACHABLE": "请检查网卡和路由。",
     "TLS_ERROR": "请核对证书和设备时间。",
     "CERTIFICATE_CHANGED": "请在两端重新核对证书并配对。",
+    "FILE_NOT_FOUND": "请检查路径或传输编号。",
+    "TRANSFER_INTERRUPTED": "请检查目录授权和网络，核对目标状态后再继续。",
+    "REMOTE_BUSY": "请等待其他传输完成。",
     "INVALID_ARGUMENT": "必须提供明确的 session_id 和符合工具定义的参数。",
 }
 
@@ -41,6 +45,7 @@ def definitions(legacy):
         legacy.append(types.Tool(name=name, description=description,
                                  inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
                                  annotations=types.ToolAnnotations(readOnlyHint=True)))
+    legacy.extend(files.definitions())
     for tool in legacy:
         if tool.name not in LIST:
             schema = tool.input_schema
@@ -100,14 +105,18 @@ async def call(name, arguments, explicit_null):
     ident = candidate
     try:
         ref, record = await asyncio.to_thread(mcp_sessions.resolve, ident)
+        if name in files.OPERATIONS:
+            return result(await asyncio.to_thread(files.call, ref, name, args))
         if name in CHECK:
             if args:
                 return result(code="INVALID_ARGUMENT")
             return result(await asyncio.to_thread(status, record))
     except FileNotFoundError:
         return result(code="SESSION_NOT_FOUND")
-    except lan.LanRequestError as exc:
-        return result(code="MCP_CONFIG_OUTDATED" if exc.code == "request_rejected" else "PERMISSION_DENIED")
+    except (lan.LanRequestError, TransferError) as exc:
+        return result(code={"request_rejected": "MCP_CONFIG_OUTDATED", "not_found": "FILE_NOT_FOUND",
+                            "bad_request": "INVALID_ARGUMENT", "busy": "REMOTE_BUSY",
+                            "grant_changed": "PERMISSION_DENIED"}.get(exc.code, "PERMISSION_DENIED"))
     except ssl.SSLCertVerificationError:
         return result(code="CERTIFICATE_CHANGED")
     except ssl.SSLError:

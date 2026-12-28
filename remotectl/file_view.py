@@ -148,6 +148,7 @@ class FileView:
         self.events = SimpleQueue()
         self.jobs = {}
         self.profile = None
+        self.enrolled = None
         frame = ttk.Frame(page.tabs, padding=6)
         page.tabs.add(frame, text="文件管理")
         self.shared = tk.StringVar()
@@ -157,6 +158,8 @@ class FileView:
         for text, handler in (("授权本机目录", self.share), ("撤销目录", self.unshare),
                               ("选择本地目录", self.choose), ("连接所选会话", self.connect)):
             ttk.Button(bar, text=text, command=handler).pack(side="left", padx=2)
+        self.access = ttk.Button(bar, text="授权 MCP 目录", command=self.allow_mcp)
+        self.access.pack(side="left")
         ttk.Label(frame, textvariable=self.notice, wraplength=585).pack(anchor="w", pady=2)
         ttk.Label(frame, textvariable=self.shared, wraplength=590).pack(anchor="w")
         panels = ttk.Frame(frame)
@@ -236,10 +239,39 @@ class FileView:
             server.pairing.share_folder(None)
         self.notice.set("已撤销本机目录权限")
 
+    def revoke_mcp(self):
+        if self.enrolled:
+            mcp_sessions.folder_access(self.enrolled)
+            self.enrolled = None
+            self.access.configure(text="授权 MCP 目录")
+
+    def allow_mcp(self):
+        if self.enrolled:
+            self.revoke_mcp()
+            self.notice.set("已撤销本机 MCP 目录权限")
+            return
+        if not self.local.folder or not self.remote.folder:
+            self.notice.set("请先选择本地目录、接入 Codex 并连接远程目录")
+            return
+        ref = self.remote.folder.profile
+        folder = self.local.folder
+        if messagebox.askyesno("确认本地文件授权",
+                f"允许已接入 Codex 的会话 {ref} 读取、上传、下载和覆盖以下目录中的文件？"
+                f"\n{folder.project.root}\n请选择专用交换目录。"):
+            try:
+                mcp_sessions.folder_access(ref, folder, self.remote.folder.grant)
+            except (OSError, ValueError):
+                self.notice.set("请先接入 Codex 并重新检查会话")
+                return
+            self.enrolled = ref
+            self.access.configure(text="撤销 MCP 目录")
+            self.notice.set(f"已允许 {ref} 在本地目录中交换文件")
+
     def choose(self):
         path = filedialog.askdirectory(title="选择本地交换目录")
         if path:
             def attach(folder):
+                self.revoke_mcp()
                 if self.local.folder:
                     self.local.folder.retire()
                 self.local.attach(folder, "本地 · " + path)
@@ -250,6 +282,7 @@ class FileView:
         if not name:
             self.notice.set("请在连接设备页选择配对会话")
             return
+        self.revoke_mcp()
         self.profile = name
         self.remote.attach(None, "连接中 · " + name)
         self.submit(lambda: RemoteFolder(mcp_sessions.bind(name)[0]),
@@ -286,6 +319,7 @@ class FileView:
                 job.cancelled.set()
 
     def close(self):
+        self.revoke_mcp()
         for job, _ in self.jobs.values():
             job.cancelled.set()
         if self.local.folder:

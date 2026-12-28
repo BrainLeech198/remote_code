@@ -76,6 +76,35 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(items[0]["session_id"], ref.session_id)
                 self.assertFalse((await call("remote_health"))["ok"])
                 self.assertTrue((await call("remote_health", session_id=ref.session_id))["ok"])
+                from remotectl.agent.transfer import Folder
+                left, right = self.home / "local", self.home / "remote"
+                left.mkdir()
+                right.mkdir()
+                source = Folder(left, writable=True)
+                target = Folder(right, writable=True)
+                self.addCleanup(source.close)
+                self.addCleanup(target.close)
+                first.pairing.share_folder(target)
+                (left / "fixture.bin").write_bytes(b"body-must-not-enter-context" * 50000)
+                request = dict(session_id=ref.session_id, path="fixture.bin", destination="copy.bin")
+                self.assertFalse((await call("remote_upload_file", **request))["ok"])
+                mcp_sessions.folder_access(ref, source, target.grant)
+                upload = await call("remote_upload_file", **request)
+                self.assertTrue(upload["ok"], upload)
+                for _ in range(100):
+                    progress = await call("remote_transfer_status", session_id=ref.session_id,
+                                          transfer_id=upload["data"]["transfer_id"])
+                    self.assertNotIn("body-must-not-enter-context", str(progress))
+                    if progress["data"]["result"] or progress["data"]["error_code"]:
+                        break
+                    await asyncio.sleep(.05)
+                self.assertEqual(progress["data"]["state"], "完成", progress)
+                self.assertEqual((right / "copy.bin").read_bytes(), (left / "fixture.bin").read_bytes())
+                same = await call("remote_compare_files", session_id=ref.session_id,
+                                  path="copy.bin", destination="fixture.bin")
+                self.assertTrue(same["data"]["equal"])
+                mcp_sessions.folder_access(ref)
+                self.assertFalse((await call("remote_upload_file", **request))["ok"])
                 other, _ = mcp_sessions.bind("second")
                 mcp_sessions.enroll(other)
                 items = (await call("remote_list_sessions"))["data"]
