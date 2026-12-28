@@ -38,6 +38,7 @@ class Pairing:
         self.probe_slot = threading.Lock()
         self.token = None
         self.expires = 0
+        self.claim_deadline = None
         self.active = True
         self.attempts = []
 
@@ -47,7 +48,9 @@ class Pairing:
         self.attempts = [t for t in self.attempts if now - t < 60]
 
     def _expire_session(self):
-        if self.token and time.time() >= self.expires:
+        now = time.time()
+        if self.token and (now >= self.expires or
+                           (self.claim_deadline is not None and now >= self.claim_deadline)):
             self.stop_remote_control()
             if self.project_access is not None:
                 self.project_access._record("end", ".", "expired")
@@ -56,6 +59,7 @@ class Pairing:
             self.project_access = None
             self.token = None
             self.expires = 0
+            self.claim_deadline = None
             self.partner_name = None
             self.shared_file = None
             self.diagnostic_app = None
@@ -97,6 +101,9 @@ class Pairing:
                 self.partner_name = item.get("display_name") or "未提供名称"
                 self.token = secrets.token_urlsafe(32)
                 self.expires = min(time.time() + 3600, self.expires or float("inf"))
+                # An approval abandoned by the controller must not reserve the
+                # device beyond the original pairing request's lifetime.
+                self.claim_deadline = item["expires"]
                 self.remote_control = remote_control
                 for key, other in self.pending.items():
                     if key != ident:
@@ -104,6 +111,7 @@ class Pairing:
 
     def claim(self, ident, secret):
         with self.lock:
+            self._expire_session()
             self._prune()
             item = self.pending.get(ident)
             if not self.active or not item or not hmac.compare_digest(
@@ -111,6 +119,7 @@ class Pairing:
                 raise ValueError("申请无效")
             state = item["state"]
             if state == "approved":
+                self.claim_deadline = None
                 del self.pending[ident]
                 return {"state": state, "token": self.token, "expires": self.expires,
                         "remote_control": self.remote_control}
@@ -140,6 +149,8 @@ class Pairing:
             self.partner_name = None
             self.test_window = None
             self.token = None
+            self.expires = 0
+            self.claim_deadline = None
             self.pending.clear()
 
     def stop_remote_control(self):
@@ -156,11 +167,13 @@ class Pairing:
 
     def visible(self):
         with self.lock:
+            self._expire_session()
             self._prune()
             return [(k, v["code"]) for k, v in self.pending.items() if v["state"] == "pending"]
 
     def details(self):
         with self.lock:
+            self._expire_session()
             self._prune()
             return [(k, v["code"], v.get("display_name") or "未提供名称")
                     for k, v in self.pending.items() if v["state"] == "pending"]
@@ -518,16 +531,17 @@ def run_gui():
         combo["values"] = [f"{name} | {ip}" for name, ip in choices]
         selected.set("")
     ttk.Button(frame, text="刷新私网网卡", command=refresh_interfaces).pack(fill="x")
-    ttk.Label(frame, text="端口").pack(anchor="w")
+    ttk.Label(frame, text="端口（0 自动）").pack(anchor="w")
     ttk.Entry(frame, textvariable=port).pack(fill="x")
     ttk.Label(frame, textvariable=status).pack(anchor="w")
     ttk.Label(frame, textvariable=fingerprint, wraplength=510).pack(anchor="w", pady=8)
     def start():
         try:
             name, ip = choices[combo.current()] if combo.current() >= 0 else (None, None)
-            if not ip or not 1 <= int(port.get()) <= 65535:
+            if not ip or not 0 <= int(port.get()) <= 65535:
                 raise ValueError("请选择网卡和有效端口")
             service.start(name, ip, int(port.get()))
+            port.set(str(service.server.server_address[1]))
             status.set(f"监听 {ip}:{port.get()}")
             fingerprint.set("SHA-256 " + lan.fingerprint(service.der))
         except (ValueError, OSError) as exc:
@@ -555,7 +569,10 @@ def run_gui():
     ttk.Button(frame, text="允许", command=lambda: decide(True)).pack(fill="x")
     ttk.Button(frame, text="拒绝", command=lambda: decide(False)).pack(fill="x")
     def refresh():
-        if service.server and not service.check_binding():
+        if service.server and not service.server.pairing.active:
+            stop()
+            status.set("对方已断开，共享已停止")
+        elif service.server and not service.check_binding():
             status.set("网卡地址已变化，服务已停止")
             fingerprint.set("请重新选择网卡")
         values = []

@@ -178,6 +178,8 @@ class TestRuntime(unittest.TestCase):
         runtime = AgentRuntime(port=0, token="runtime-token", use_tunnel=False)
         runtime.start()
         port = runtime.server.server_address[1]
+        self.assertEqual(runtime.port, port)
+        self.assertGreater(port, 0)
         with urllib.request.urlopen(
             "http://127.0.0.1:%d/ping" % port, timeout=5
         ) as response:

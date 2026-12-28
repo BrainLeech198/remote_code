@@ -79,6 +79,26 @@ class LanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.begin()
 
+    def test_unclaimed_approval_expires_with_request_but_claimed_session_survives(self):
+        for claimed in (False, True):
+            with self.subTest(claimed=claimed):
+                pairing = Pairing()
+                request = pairing.begin("Desk")
+                deadline = pairing.pending[request["id"]]["expires"]
+                pairing.decide(request["id"], request["code"], True, remote_control=True)
+                token = pairing.token
+                if claimed:
+                    pairing.claim(request["id"], request["secret"])
+                with patch("remotectl.agent.lan.time.time", return_value=deadline):
+                    self.assertEqual(pairing.authorized(token), claimed)
+                    self.assertEqual(pairing.remote_control, claimed)
+                    if not claimed:
+                        with self.assertRaises(ValueError):
+                            pairing.claim(request["id"], request["secret"])
+                        self.assertIsNone(pairing.partner_name)
+                        self.assertIsNone(pairing.token)
+                        self.assertNotEqual(request["id"], pairing.begin("Next")["id"])
+
     def test_expired_session_clears_token_and_allows_repair(self):
         p = Pairing()
         first = p.begin("synthetic")

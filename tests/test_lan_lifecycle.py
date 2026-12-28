@@ -61,6 +61,25 @@ class LifecycleTests(unittest.TestCase):
         with socket.socket() as sock:
             self.assertNotEqual(sock.connect_ex(("127.0.0.1", port)), 0)
 
+    def test_port_conflict_retry_and_cancel(self):
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = busy.getsockname()[1]
+            self.page.port.get.return_value = str(port)
+            with patch("remotectl.lan_app.messagebox.askyesno", side_effect=[False, True]):
+                self.page.start_share()
+                self.assertIsNone(self.page.service.server)
+                self.page.discovery.start.assert_not_called()
+                self.page.start_share()
+            fixture = self.authorize()
+            actual = fixture[1]
+            self.assertNotIn(actual, (0, port))
+            self.page.port.set.assert_called_with(str(actual))
+            self.page.discovery.start.assert_called_once_with("127.0.0.1", "TEST", actual)
+            self.page.stop_share()
+            self.assert_stopped(*fixture)
+
     def test_discovery_stop_failure_revokes_and_closes(self):
         self.page.service.start("TEST", "127.0.0.1", 0)
         fixture = self.authorize()

@@ -1,6 +1,7 @@
 """Unified desktop entry for LAN and existing cross-network tools."""
 
 import tkinter as tk
+import errno
 import secrets
 import time
 from tkinter import ttk, messagebox, simpledialog, filedialog
@@ -21,7 +22,9 @@ from .core.lan_discovery import Discovery
 
 
 class PairDialog:
-    def __init__(self, parent, ip, port, display_name):
+    def __init__(self, parent, ip, port, display_name, on_connected=None):
+        self.on_connected = on_connected
+        self.target = (ip, port)
         self.window = tk.Toplevel(parent)
         self.window.title("请求控制这台电脑")
         self.controller = Controller()
@@ -81,6 +84,8 @@ class PairDialog:
                          "仅查询状态" if self.controller.granted_control is False else "请在对方设备核对权限")
                 self.status.set(f"配对成功 · {scope}\n会话 {self.session_name} · 点击「接入 Codex」开始使用")
                 self.codex_button.configure(state="normal")
+                if self.on_connected:
+                    self.on_connected(self)
             else:
                 self.status.set("申请已拒绝或失效")
         except (OSError, ValueError):
@@ -104,6 +109,7 @@ class LanPage:
         self.interfaces = []
         self.rows = {}
         self.dialogs = []
+        self.sessions = {}
         self.entries = []
         self.requested = False
         self.bound_ip = None
@@ -116,7 +122,7 @@ class LanPage:
         self.nic.grid(row=0, column=0, sticky="ew")
         ttk.Button(settings, text="刷新接口", command=self.refresh_nics).grid(row=0, column=1)
         for column, (title, var, width) in enumerate(
-                (("显示名", self.name, 14), ("端口", self.port, 6)), start=1):
+                (("显示名", self.name, 14), ("端口（0 自动）", self.port, 6)), start=1):
             ttk.Label(settings, text=title).grid(row=0, column=column * 2, padx=5)
             entry = ttk.Entry(settings, textvariable=var, width=width)
             entry.grid(row=0, column=column * 2 + 1)
@@ -217,12 +223,23 @@ class LanPage:
         self.menu = tk.Menu(self.tree, tearoff=False)
         self.menu.add_command(label="请求控制这台电脑", command=self.request_selected)
         self.tree.bind("<Button-3>", self.context_menu)
+        self.tree.bind("<Double-1>", self.open_device_row)
+        self.tree.bind("<Return>", lambda event: self.request_selected())
         actions = ttk.Frame(devices)
         actions.pack(fill="x", pady=6)
         ttk.Button(actions, text="请求控制这台电脑", command=self.request_selected).pack(side="left")
-        ttk.Button(actions, text="更多", command=self.more).pack(side="left", padx=4)
         ttk.Button(actions, text="手动地址", command=self.manual).pack(side="left")
-        ttk.Button(actions, text="断开会话", command=self.disconnect).pack(side="left", padx=4)
+        connections = ttk.Frame(devices)
+        connections.pack(fill="x", pady=4)
+        ttk.Label(connections, text="本次连接").pack(side="left")
+        self.session_picker = ttk.Combobox(connections, state="readonly")
+        self.session_picker.pack(side="left", fill="x", expand=True, padx=6)
+        self.session_picker.bind("<<ComboboxSelected>>",
+                                 lambda event: self.reconnect_codex.configure(state="normal"))
+        self.reconnect_codex = ttk.Button(connections, text="接入 Codex", state="disabled",
+                                          command=self.connect_selected)
+        self.reconnect_codex.pack(side="left")
+        ttk.Button(connections, text="断开会话", command=self.disconnect).pack(side="left", padx=4)
         self.refresh_nics()
         self.timer = self.frame.after(1000, self.tick)
 
@@ -246,16 +263,30 @@ class LanPage:
         started = False
         try:
             interface, ip = self.selected_interface()
-            port = int(self.port.get())
-            if not 1 <= port <= 65535 or not self.valid_name():
-                raise ValueError("请输入有效端口和显示名")
-            self.service.start(interface, ip, port)
+            port_text = self.port.get().strip()
+            if not port_text.isdecimal() or len(port_text) > 5 or int(port_text) > 65535:
+                raise ValueError("请输入 1–65535 的端口，或输入 0 自动分配")
+            if not self.valid_name():
+                raise ValueError("请输入有效显示名")
+            port = int(port_text)
+            try:
+                self.service.start(interface, ip, port)
+            except OSError as exc:
+                if not port or exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+                if not messagebox.askyesno("端口不可用",
+                        f"{ip}:{port} 已被占用或受限。是否自动分配可用端口？取消后可手动修改。"):
+                    self.status.set("未启动共享，请修改端口后重试")
+                    return
+                self.service.start(interface, ip, 0)
             started = True
+            actual = self.service.server.server_address[1]
+            self.port.set(str(actual))
             self.bound_ip = ip
             self.fingerprint.set(lan.fingerprint(self.service.der))
             if self.discover.get():
                 self.restart_discovery()
-            self.status.set("共享已启动" + ("，发现已开启" if self.discover.get() else "，未广播"))
+            self.status.set(f"共享已启动 {ip}:{actual}" + ("，发现已开启" if self.discover.get() else "，未广播"))
         except Exception as exc:
             if started:
                 stopped = self.stop_share()
@@ -366,6 +397,10 @@ class LanPage:
             status = f"{count} 条待批准请求 · 请在发起后 120 秒内处理"
         elif not server:
             status = "启动共享后，对方的配对请求会显示在这里"
+        elif not server.pairing.active:
+            status = "对方已断开，正在停止共享"
+        elif server.pairing.claim_deadline is not None:
+            status = "已批准，正在等待对方领取会话"
         elif server.pairing.token:
             status = "已配对 · 停止共享可撤销本次授权"
         else:
@@ -714,7 +749,10 @@ class LanPage:
         self.nic.configure(state="disabled" if locked else "readonly")
         for entry in self.entries:
             entry.configure(state="disabled" if locked else "normal")
-        if self.service.server and self.service.binding not in lan.interfaces():
+        if self.service.server and not self.service.server.pairing.active:
+            if self.stop_share() and not self.cleanup_warning:
+                self.status.set("对方已断开，共享已停止。重新连接请点「启动共享」")
+        elif self.service.server and self.service.binding not in lan.interfaces():
             if self.stop_share():
                 self.status.set("接口已变化，共享已停止")
         elif self.discovery.zc and selected >= 0 and self.interfaces[selected] not in lan.interfaces():
@@ -724,7 +762,9 @@ class LanPage:
         pairing = self.service.server.pairing if self.service.server else None
         control_active = bool(pairing and pairing.authorized(pairing.token)
                               and pairing.remote_control)
-        if control_active:
+        if pairing and pairing.claim_deadline is not None:
+            self.remote_control_status.set("已批准 · 等待对方领取会话")
+        elif control_active:
             remaining = max(0, int(pairing.expires - time.time()))
             self.remote_control_status.set(
                 f"连续远程操作：已授权 · {pairing.partner_name or '已配对设备'} · 剩余 {remaining} 秒")
@@ -782,9 +822,11 @@ class LanPage:
             self.tree.selection_set(row)
             self.menu.tk_popup(event.x_root, event.y_root)
 
-    def more(self):
-        x, y = self.tree.winfo_rootx(), self.tree.winfo_rooty()
-        self.menu.tk_popup(x, y)
+    def open_device_row(self, event):
+        row = self.tree.identify_row(event.y)
+        if row in self.rows:
+            self.tree.selection_set(row)
+            self.request_selected()
 
     def request_selected(self):
         selection = self.tree.selection()
@@ -797,28 +839,61 @@ class LanPage:
             messagebox.showerror("配对", "请先填写有效本机显示名")
             return
         self.dialogs = [d for d in self.dialogs if d.window.winfo_exists()]
-        self.dialogs.append(PairDialog(self.frame, ip, port, self.name.get()))
+        for dialog in self.dialogs:
+            if dialog.target == (ip, port) and dialog.timer is not None:
+                dialog.window.lift()
+                return
+        self.dialogs.append(PairDialog(self.frame, ip, port, self.name.get(), self.remember_session))
 
     def manual(self):
-        ip = simpledialog.askstring("手动地址", "请输入对方私网 IPv4", parent=self.frame)
-        if not ip:
+        address = simpledialog.askstring("手动地址", "输入私网 IPv4 或 IPv4:端口（默认 8765）", parent=self.frame)
+        if not address:
             return
-        port = simpledialog.askinteger("手动地址", "对方端口", initialvalue=8765,
-                                       minvalue=1, maxvalue=65535, parent=self.frame)
-        if port is not None:
-            try:
-                self.open_pair(lan.private_ip(ip), port)
-            except ValueError as exc:
-                messagebox.showerror("地址", str(exc))
+        host, sep, port_text = address.strip().partition(":")
+        try:
+            ip = lan.private_ip(host.strip())
+            port = int(port_text) if sep else 8765
+            if not 1 <= port <= 65535:
+                raise ValueError()
+        except ValueError:
+            messagebox.showerror("地址", "请输入有效的私网 IPv4 和 1–65535 之间的端口")
+            return
+        self.open_pair(ip, port)
+
+    def remember_session(self, dialog):
+        ip, port = dialog.target
+        label = f"{ip}:{port} · {dialog.session_name}"
+        self.sessions[label] = dialog.session_name
+        self.session_picker.configure(values=list(self.sessions))
+        self.session_picker.set(label)
+        self.reconnect_codex.configure(state="normal")
+
+    def connect_selected(self):
+        name = self.sessions.get(self.session_picker.get())
+        if name:
+            connect_codex(self.frame, name)
 
     def disconnect(self):
-        name = simpledialog.askstring("断开会话", "输入临时会话名", parent=self.frame)
-        if name:
-            try:
-                Controller().disconnect(name)
-                self.status.set("已断开并撤销")
-            except (OSError, ValueError, KeyError):
-                self.status.set("本地记录已清除，请在对方停止共享确认撤销")
+        label = self.session_picker.get()
+        name = self.sessions.get(label)
+        if not name:
+            name = simpledialog.askstring("断开会话", "输入其他临时会话名", parent=self.frame)
+        if not name:
+            return
+        try:
+            Controller().disconnect(name)
+            self.status.set("会话已断开并撤销")
+        except (OSError, ValueError, KeyError):
+            self.status.set("无法确认撤销，请对方在本机停止共享")
+        if label in self.sessions:
+            del self.sessions[label]
+            self.session_picker.configure(values=list(self.sessions))
+            self.session_picker.set("")
+            self.reconnect_codex.configure(state="disabled")
+            for dialog in self.dialogs:
+                if getattr(dialog, "session_name", None) == name and dialog.window.winfo_exists():
+                    dialog.codex_button.configure(state="disabled")
+                    dialog.status.set(self.status.get())
 
     def close(self):
         if not self.stop_share():

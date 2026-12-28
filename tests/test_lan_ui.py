@@ -1,5 +1,6 @@
 """Synthetic discovery and LAN desktop contract tests. No multicast is sent."""
 
+import gc
 import socket
 import tempfile
 import threading
@@ -97,6 +98,8 @@ class DesktopTests(unittest.TestCase):
         except tk.TclError as exc:
             self.skipTest(str(exc))
         root.withdraw()
+        # Release Tk reference cycles on the UI thread before the next TLS worker starts.
+        self.addCleanup(gc.collect)
         self.addCleanup(root.destroy)
         with patch.object(lan, "interfaces", return_value=[]):
             page = LanPage(root)
@@ -158,3 +161,63 @@ class DesktopTests(unittest.TestCase):
         send("revoke", token=token)
         with self.assertRaises(ValueError):
             send("health", token=token)
+        page.service.thread = thread
+        page.tick()
+        page.frame.after_cancel(page.timer)
+        self.assertIsNone(page.service.server)
+        self.assertEqual(server.socket.fileno(), -1)
+        self.assertFalse(thread.is_alive())
+        self.assertIn("已断开", page.status.get())
+
+    def test_manual_address_and_duplicate_pair_dialog(self):
+        from remotectl.lan_app import LanPage
+        page = LanPage.__new__(LanPage)
+        page.frame = Mock()
+        page.open_pair = Mock()
+        with patch("remotectl.lan_app.simpledialog.askstring",
+                   side_effect=[" 192.168.1.2 ", "10.0.0.3:9000", "10.0.0.3:65536", "8.8.8.8"]), \
+                patch("remotectl.lan_app.messagebox.showerror") as error:
+            page.manual()
+            page.open_pair.assert_called_once_with("192.168.1.2", 8765)
+            page.manual()
+            page.open_pair.assert_called_with("10.0.0.3", 9000)
+            page.manual()
+            page.manual()
+            self.assertEqual(page.open_pair.call_count, 2)
+            self.assertEqual(error.call_count, 2)
+        page.name = Mock()
+        page.name.get.return_value = "Desk"
+        dialog = Mock(target=("10.0.0.3", 9000), timer="timer")
+        page.dialogs = [dialog]
+        with patch("remotectl.lan_app.PairDialog") as create:
+            LanPage.open_pair(page, "10.0.0.3", 9000)
+            create.assert_not_called()
+            dialog.window.lift.assert_called_once()
+
+    def test_closed_pair_dialog_keeps_session_until_disconnect(self):
+        import tkinter as tk
+        from remotectl.lan_app import LanPage
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        root.withdraw()
+        # Release Tk reference cycles on the UI thread before the next TLS worker starts.
+        self.addCleanup(gc.collect)
+        self.addCleanup(root.destroy)
+        with patch.object(lan, "interfaces", return_value=[]):
+            page = LanPage(root)
+        page.frame.after_cancel(page.timer)
+        for name in ("first", "second"):
+            page.remember_session(SimpleNamespace(target=("10.0.0.2", 8765), session_name=name))
+        with patch("remotectl.lan_app.connect_codex") as connect, \
+                patch("remotectl.lan_app.simpledialog.askstring") as prompt, \
+                patch.object(Controller, "disconnect") as disconnect:
+            page.reconnect_codex.invoke()
+            connect.assert_called_once_with(page.frame, "second")
+            page.disconnect()
+            disconnect.assert_called_once_with("second")
+            prompt.assert_not_called()
+            self.assertEqual(list(page.sessions.values()), ["first"])
+            self.assertFalse(page.session_picker.get())
+            self.assertTrue(page.reconnect_codex.instate(["disabled"]))

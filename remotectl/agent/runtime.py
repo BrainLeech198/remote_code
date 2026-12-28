@@ -47,6 +47,7 @@ class AgentRuntime:
             on_pair_request=self.on_pair_request,
             on_approval_request=self.on_approval_request,
         )
+        self.port = self.server.server_address[1]
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
         self._log("agent listening on 127.0.0.1:%d" % self.port)

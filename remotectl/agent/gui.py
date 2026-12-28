@@ -44,7 +44,7 @@ class AgentGUI:
 
         config = ttk.Frame(self.root, padding=(10, 0))
         config.pack(fill="x")
-        ttk.Label(config, text="端口:").pack(side="left")
+        ttk.Label(config, text="端口（0 自动）").pack(side="left")
         self.port_var = tk.StringVar(value=str(self.initial_port))
         ttk.Entry(config, textvariable=self.port_var, width=8).pack(side="left", padx=(4, 12))
         self.tunnel_var = tk.BooleanVar(value=self.initial_tunnel)
@@ -248,8 +248,10 @@ class AgentGUI:
             return
         try:
             port = int(self.port_var.get())
+            if not 0 <= port <= 65535:
+                raise ValueError
         except ValueError:
-            messagebox.showerror("remotectl", "端口必须是整数")
+            messagebox.showerror("remotectl", "请输入 0–65535 的整数端口")
             return
         token = self.initial_token or session.load_agent_token()
         self.token_var.set(token)
@@ -264,7 +266,13 @@ class AgentGUI:
         )
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
-        self.runtime.start()
+        try:
+            self.runtime.start()
+        except OSError as exc:
+            self.stop()
+            messagebox.showerror("启动失败", f"{exc}\n请修改端口，或输入 0 自动分配。")
+            return
+        self.port_var.set(str(self.runtime.port))
         self._refresh_pending()
 
     def stop(self):
