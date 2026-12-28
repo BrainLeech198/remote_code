@@ -18,7 +18,9 @@ from .agent.lan import Service, DURATIONS, CONTROL_ACTIONS
 from .control_bar import ControlBar
 from .audit_view import AuditView
 from .network_view import NetworkView
+from .pair_dialog import PairDialog, grouped
 from .file_view import FileView
+from .desk import Desk, Viewport, VIRTUAL, load_settings, theme
 from .controller.lan import Controller
 from .core import lan, ports
 from .core.lan_discovery import Discovery
@@ -29,92 +31,22 @@ PRESETS = {"status": frozenset(), "control": CONTROL_ACTIONS, "observe": {"scree
            "desktop": CONTROL_ACTIONS - {"exec"}}
 
 
-class PairDialog:
-    def __init__(self, parent, ip, port, display_name, on_connected=None):
-        self.on_connected = on_connected
-        self.target = (ip, port)
-        self.window = tk.Toplevel(parent)
-        self.window.title("请求控制这台电脑")
-        self.controller = Controller()
-        self.timer = None
-        self.display_name = display_name
-        frame = ttk.Frame(self.window, padding=16)
-        frame.pack(fill="both", expand=True)
-        self.status = tk.StringVar(value="请与对方现场核对完整指纹")
-        self.alias = tk.StringVar(value="LAN-" + secrets.token_hex(6))
-        ttk.Label(frame, text=f"目标 {ip}:{port}").pack(anchor="w")
-        ttk.Label(frame, text="证书 SHA-256").pack(anchor="w", pady=(10, 0))
-        self.digest = tk.StringVar()
-        ttk.Label(frame, textvariable=self.digest, wraplength=440).pack(anchor="w")
-        self.confirmed = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frame, text="已与对方核对完整指纹", variable=self.confirmed).pack(anchor="w")
-        ttk.Label(frame, textvariable=self.status, wraplength=440).pack(anchor="w", pady=8)
-        self.button = ttk.Button(frame, text="申请控制", command=self.begin)
-        self.button.pack(fill="x")
-        self.codex_button = ttk.Button(frame, text="接入 Codex", state="disabled",
-                                       command=lambda: connect_codex(self.window, self.session_name))
-        self.codex_button.pack(fill="x")
-        ttk.Button(frame, text="关闭", command=self.close).pack(fill="x")
-        self.window.protocol("WM_DELETE_WINDOW", self.close)
-        try:
-            self.digest.set(self.controller.inspect(ip, port))
-        except (OSError, ValueError):
-            self.status.set("无法获取证书，请检查地址和端口")
-            self.button.configure(state="disabled")
-
-    def begin(self):
-        if not self.confirmed.get():
-            self.status.set("请先现场核对指纹")
-            return
-        try:
-            from .core.lan import record_path
-            if record_path(self.alias.get()).exists():
-                self.status.set("同名 LAN 会话已存在，请换一个名称")
-                return
-            self.controller.confirm(self.digest.get())
-            code = self.controller.begin(self.display_name)
-            self.button.configure(state="disabled")
-            self.status.set(f"核对码 {code}，等待对方批准（有效期 120 秒）。权限由对方选择")
-            self.session_name = self.alias.get()
-            self.timer = self.window.after(1500, self.poll)
-        except (OSError, ValueError):
-            self.status.set("申请失败，请关闭窗口后重新核对")
-            self.button.configure(state="disabled")
-
-    def poll(self):
-        self.timer = None
-        try:
-            state = self.controller.claim(self.session_name)
-            if state == "pending":
-                self.timer = self.window.after(1500, self.poll)
-            elif state == "已保存":
-                scope = ("连续远程操作" if self.controller.granted_control is True else
-                         "仅查询状态" if self.controller.granted_control is False else "请在对方设备核对权限")
-                self.status.set(f"配对成功 · {scope}\n会话 {self.session_name} · 点击「接入 Codex」开始使用")
-                self.codex_button.configure(state="normal")
-                if self.on_connected:
-                    self.on_connected(self)
-            else:
-                self.status.set("申请已拒绝或失效")
-        except (OSError, ValueError):
-            self.status.set("领取失败或申请已超时，请检查对方状态")
-
-    def close(self):
-        if self.timer:
-            self.window.after_cancel(self.timer)
-        self.window.destroy()
-
-
 class LanPage:
     def __init__(self, parent, journal=None):
-        self.frame = ttk.Frame(parent, padding=14)
+        self.prefs = load_settings()
+        theme(parent.winfo_toplevel(), self.prefs["theme"])
+        self.frame = ttk.Frame(parent)
+        side = tk.Frame(self.frame, bg="#13263d")
+        side.pack(side="left", fill="y")
+        body = ttk.Frame(self.frame, padding=10)
+        body.pack(side="left", fill="both", expand=True)
         self.service = Service()
         if journal is not None:
             self.service.journal = journal
         self.discovery = Discovery()
         self.ip = tk.StringVar()
-        self.name = tk.StringVar(value="我的电脑")
-        self.port = tk.StringVar(value="8765")
+        self.name = tk.StringVar(value=self.prefs["name"])
+        self.port = tk.StringVar(value=str(self.prefs["port"]))
         self.status = tk.StringVar(value="未监听，未广播")
         self.interfaces = []
         self.rows = {}
@@ -125,7 +57,7 @@ class LanPage:
         self.bound_ip = None
         self.closing = False
         self.project_history = []
-        settings = ttk.Frame(self.frame)
+        settings = ttk.Frame(body)
         settings.pack(fill="x")
         settings.columnconfigure(0, weight=1)
         self.nic = ttk.Combobox(settings, textvariable=self.ip, state="readonly")
@@ -137,15 +69,18 @@ class LanPage:
             entry = ttk.Entry(settings, textvariable=var, width=width)
             entry.grid(row=0, column=column * 2 + 1)
             self.entries.append(entry)
-        controls = ttk.Frame(self.frame)
+        controls = ttk.Frame(body)
         controls.pack(fill="x", pady=6)
         ttk.Button(controls, text="启动共享", command=self.start_share).pack(side="left")
-        ttk.Button(controls, text="停止共享", command=self.stop_share).pack(side="left", padx=4)
+        ttk.Button(controls, text="停止共享", style="Danger.TButton", command=self.stop_share).pack(side="left", padx=4)
         self.discover = tk.BooleanVar(value=False)
-        ttk.Checkbutton(controls, text="允许本机被发现并浏览", variable=self.discover,
+        self.search = tk.BooleanVar(value=False)
+        ttk.Checkbutton(controls, text="广播本机共享", variable=self.discover,
                         command=self.toggle_discovery).pack(side="left")
-        ttk.Label(self.frame, textvariable=self.status, wraplength=640).pack(anchor="w")
-        session = ttk.Frame(self.frame)
+        ttk.Checkbutton(controls, text="搜索附近设备", variable=self.search,
+                        command=self.toggle_discovery).pack(side="left", padx=6)
+        ttk.Label(body, textvariable=self.status, wraplength=640).pack(anchor="w")
+        session = ttk.Frame(body)
         session.pack(fill="x", pady=4)
         self.remote_control_status = tk.StringVar(value="尚未配对")
         self.stop_control_button = ttk.Button(session, text="停止远程操作",
@@ -155,12 +90,14 @@ class LanPage:
         self.pause_button.pack(side="right", padx=4)
         self.bar = ControlBar(self)
         ttk.Label(session, textvariable=self.remote_control_status, wraplength=430).pack(side="left")
-        self.tabs = ttk.Notebook(self.frame)
-        self.tabs.pack(fill="both", expand=True)
+        self.viewport = Viewport(body)
+        self.viewport.pack(fill="both", expand=True)
+        self.tabs = self.viewport.tabs
         self.sharing = ttk.Frame(self.tabs, padding=10)
         devices = ttk.Frame(self.tabs, padding=10)
         tools = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(self.sharing, text="共享与授权")
+        self.devices = devices
         self.tabs.add(devices, text="连接设备")
         self.tabs.add(tools, text="开发工具")
 
@@ -268,15 +205,20 @@ class LanPage:
         ttk.Button(connections, text="断开会话", command=self.disconnect).pack(side="left", padx=4)
         self.files = FileView(self)
         self.network = NetworkView(self.tabs, devices, self.sharing)
+        self.network.prefs = self.prefs
+        self.desk = Desk(self)
+        self.desk.mount(side)
         self.refresh_nics()
         self.timer = self.frame.after(1000, self.tick)
 
     def refresh_nics(self):
         if self.service.server or self.discovery.zc:
             return
-        self.interfaces = lan.interfaces()
-        self.nic["values"] = [f"{name} | {ip}" for name, ip in self.interfaces]
-        if len(self.interfaces) == 1:
+        self.interfaces = sorted(lan.interfaces(), key=lambda item: (
+            item[0] != self.prefs["nic"], bool(VIRTUAL.search(item[0])), item[0]))
+        self.nic["values"] = [f"{name} · {ip}" + (" · 虚拟" if VIRTUAL.search(name) else " · 可用")
+                              for name, ip in self.interfaces]
+        if self.interfaces:
             self.nic.current(0)
         else:
             self.ip.set("")
@@ -311,7 +253,7 @@ class LanPage:
             actual = self.service.server.server_address[1]
             self.port.set(str(actual))
             self.bound_ip = ip
-            self.fingerprint.set(lan.fingerprint(self.service.der))
+            self.fingerprint.set(grouped(lan.fingerprint(self.service.der)))
             if self.discover.get():
                 self.restart_discovery()
             self.status.set(f"共享已启动 {ip}:{actual}" + ("，发现已开启" if self.discover.get() else "，未广播"))
@@ -333,23 +275,33 @@ class LanPage:
     def restart_discovery(self):
         self.discovery.stop()
         interface, ip = self.selected_interface()
-        port = self.service.server.server_address[1] if self.service.server else None
+        port = self.service.server.server_address[1] if self.service.server and self.discover.get() else None
         try:
-            self.discovery.start(ip, self.name.get(), port)
+            if hasattr(self, "search"):
+                self.discovery.start(ip, self.name.get(), port, browse=self.search.get())
+            else:
+                self.discovery.start(ip, self.name.get(), port)
         except Exception:
             self.discover.set(False)
             raise
 
     def toggle_discovery(self):
         try:
-            if self.discover.get():
+            search = hasattr(self, "search") and self.search.get()
+            if search or (self.discover.get() and self.service.server):
                 self.restart_discovery()
-                self.status.set("发现已开启" + ("，共享已启动" if self.service.server else "，仅浏览"))
+                mode = "已广播共享" if self.discover.get() and self.service.server else "未广播本机"
+                self.status.set(mode + (" · 正在搜索附近设备" if search else ""))
+            elif self.discover.get():
+                self.discovery.stop()
+                self.status.set("启动共享后才会广播本机")
             else:
                 self.discovery.stop()
                 self.status.set("发现已关闭" + ("，共享仍在监听" if self.service.server else ""))
         except Exception as exc:
             self.discover.set(False)
+            if hasattr(self, "search"):
+                self.search.set(False)
             self.status.set("发现失败，共享仍在监听，请使用停止共享" if self.service.server
                             else "发现失败，未启动共享")
             messagebox.showerror("发现失败", str(exc))
@@ -384,6 +336,8 @@ class LanPage:
             errors.append(exc)
         self.cleanup_warning = bool(errors)
         update(self.discover, False)
+        if hasattr(self, "search"):
+            update(self.search, False)
         if self.service.server is not None:
             update(self.status, "无法确认共享已停止，请重试停止共享")
             return False
@@ -824,6 +778,7 @@ class LanPage:
         elif self.discovery.zc and selected >= 0 and self.interfaces[selected] not in lan.interfaces():
             self.discovery.stop()
             self.discover.set(False)
+            self.search.set(False)
             self.status.set("接口已变化，发现已停止")
         pairing = self.service.server.pairing if self.service.server else None
         self.network.update(self.sessions.get(self.session_picker.get()), pairing)
@@ -878,6 +833,8 @@ class LanPage:
                 for event in history[-5:]
             ) if ended else "")
         self.refresh_requests()
+        self.desk.update()
+        self.viewport.layout()
         devices = self.discovery.snapshot()
         selection = self.tree.selection()
         current = selection[0] if selection else None
@@ -942,6 +899,8 @@ class LanPage:
         self.session_picker.configure(values=list(self.sessions))
         self.session_picker.set(label)
         self.reconnect_codex.configure(state="normal")
+        if hasattr(dialog, "controller"):
+            self.desk.remember(dialog.target)
 
     def connect_selected(self):
         name = self.sessions.get(self.session_picker.get())
@@ -980,6 +939,8 @@ class LanPage:
                 pass
             return False
         self.closing = True
+        if hasattr(self, "desk"):
+            self.desk.close()
         if hasattr(self, 'files'):
             self.files.close()
         if hasattr(self, 'network'):
@@ -1005,43 +966,41 @@ def run_gui():
     root = tk.Tk()
     journal = DesktopJournal(Path.home() / ".remotectl" / "audit" / "events.db")
     root.title("Remote Code")
-    root.geometry("720x800")
-    root.minsize(650, 680)
+    theme(root, load_settings()["theme"])
+    width = min(1210, root.winfo_screenwidth()-40)
+    height = min(845, root.winfo_screenheight()-95)
+    root.geometry(f"{width}x{height}")
+    root.minsize(min(width, 980), min(height, 650))
     container = ttk.Frame(root)
     container.pack(fill="both", expand=True)
     page = None
     windows = {}
 
-    def home():
-        nonlocal page
-        if page:
-            if not page.close():
-                return
-            page = None
-        for child in container.winfo_children():
-            child.destroy()
-        frame = ttk.Frame(container, padding=24)
-        frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Remote Code", font=("", 20)).pack(anchor="w", pady=16)
-        ttk.Button(frame, text="局域网", command=local).pack(fill="x", pady=6)
-        ttk.Button(frame, text="跨网络连接", command=cross).pack(fill="x", pady=6)
-        ttk.Button(frame, text="使用说明 / Codex 接入",
-                   command=lambda: open_setup_help(root)).pack(fill="x", pady=6)
-
     def local():
         nonlocal page
         for child in container.winfo_children():
             child.destroy()
-        ttk.Button(container, text="返回首页并停止共享", command=home).pack(anchor="w")
+        top = ttk.Frame(container, padding=(10, 4))
+        top.pack(fill="x")
+        ttk.Button(top, text="跨网络工具", command=open_cross).pack(side="right")
+        ttk.Button(top, text="使用说明", command=lambda: open_setup_help(root)).pack(side="right", padx=4)
         page = LanPage(container, journal)
         page.frame.pack(fill="both", expand=True)
+
+    def open_cross():
+        nonlocal page
+        if page and page.service.server and not messagebox.askyesno("停止共享", "切换工具会停止当前共享，继续吗？"):
+            return
+        if page and page.close():
+            page = None
+            cross()
 
     def cross():
         for child in container.winfo_children():
             child.destroy()
         frame = ttk.Frame(container, padding=24)
         frame.pack(fill="both", expand=True)
-        ttk.Button(frame, text="返回首页", command=home).pack(anchor="w")
+        ttk.Button(frame, text="返回工作台", command=local).pack(anchor="w")
         ttk.Label(frame, text="跨网络连接", font=("", 16)).pack(anchor="w", pady=12)
         ttk.Button(frame, text="打开被控端", command=open_agent).pack(fill="x", pady=4)
         ttk.Button(frame, text="打开控制端", command=open_controller).pack(fill="x", pady=4)
@@ -1075,7 +1034,7 @@ def run_gui():
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
-    home()
+    local()
     try:
         root.mainloop()
     finally:

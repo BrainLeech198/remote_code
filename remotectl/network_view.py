@@ -47,7 +47,7 @@ class NetworkView:
     def reconnect(self):
         if self.name and self.role.current() == 0:
             self.stop()
-            self.monitor = Monitor(self.name)
+            self.monitor = Monitor(self.name, self.prefs)
             self.monitor.thread.start()
 
     def update(self, name, pairing):

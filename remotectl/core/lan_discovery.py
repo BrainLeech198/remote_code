@@ -52,7 +52,7 @@ class Discovery:
         self.worker = None
         self.stopping = None
 
-    def start(self, ip, name, port=None):
+    def start(self, ip, name, port=None, *, browse=True):
         from zeroconf import Zeroconf, ServiceInfo, ServiceBrowser, IPVersion
 
         ip = private_ip(ip)
@@ -98,6 +98,8 @@ class Discovery:
                                         port=int(port), properties={"name": name},
                                         server=uuid.uuid4().hex + ".local.")
                 self.zc.register_service(self.info)
+            if not browse:
+                return
             self.browser = ServiceBrowser(self.zc, SERVICE, Listener())
             self.stopping = threading.Event()
             self.worker = threading.Thread(target=self._refresh,

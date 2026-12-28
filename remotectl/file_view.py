@@ -144,7 +144,7 @@ class Pane:
 class FileView:
     def __init__(self, page):
         self.page = page
-        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="files")
+        self.pool = ThreadPoolExecutor(max_workers=page.prefs["workers"], thread_name_prefix="files")
         self.events = SimpleQueue()
         self.jobs = {}
         self.profile = None
@@ -301,7 +301,7 @@ class FileView:
                 continue
             path = child(source.path, item["name"])
             dest = child(destination.path, item["name"])
-            job = Copy()
+            job = Copy(rate=self.page.prefs["rate"] * 1024)
             key = self.queue.insert("", "end", values=(dest, "等待执行"))
             self.jobs[key] = (job, dest)
             self.submit(lambda j=job, a=source.folder, b=destination.folder, p=path, d=dest:

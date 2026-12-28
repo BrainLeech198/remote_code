@@ -11,7 +11,8 @@ import http.client
 
 
 class Monitor:
-    def __init__(self, name):
+    def __init__(self, name, prefs=None):
+        self.prefs = prefs or {}
         self.name = name
         self.metrics = Metrics()
         self.stop = threading.Event()
@@ -34,7 +35,7 @@ class Monitor:
             raise ValueError("会话身份已变化")
         started = time.monotonic()
         reply = lan.request(*target[:3], "/lan/heartbeat", {"previous_ms": self.previous},
-                            target[3], timeout=4)
+                            target[3], timeout=self.prefs.get("timeout", 4))
         elapsed = round(1000 * (time.monotonic() - started), 2)
         if reply.get("protocol") != 1 or self.session and self.session != reply["session"]:
             raise ValueError("会话或协议不匹配")
@@ -60,7 +61,7 @@ class Monitor:
         while not self.stop.is_set():
             try:
                 self.probe()
-                delay = 3
+                delay = self.prefs.get("heartbeat", 3)
             except ssl.SSLError:
                 self.status = "TLS 错误，请重新核对证书"
                 break
@@ -77,7 +78,7 @@ class Monitor:
                 self.metrics.beat(None)
                 self.previous = None
                 self.reason = "连接超时" if isinstance(exc, TimeoutError) else "无法连接"
-                if self.attempt >= 6:
+                if not self.prefs.get("retry", True) or self.attempt >= 6:
                     self.status = "已断开"
                     break
                 delay = min(30, 2**self.attempt * random.uniform(.85, 1.15))
