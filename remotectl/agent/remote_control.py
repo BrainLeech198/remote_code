@@ -10,6 +10,7 @@ import time
 import threading
 
 from ..platforms import get_provider
+from . import frames
 
 
 MAX_COMMAND_LENGTH = 8192
@@ -225,8 +226,35 @@ def execute(pairing, token, data):
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise RemoteControlError("bad_request")
     action = data["action"]
-    _check_grant(pairing, token, action)
+    permission = "screen" if action in ("displays", "capture") else action
+    _check_grant(pairing, token, permission)
     try:
+        if action in ("displays", "capture"):
+            try:
+                result = frames.capture(data)
+            except ValueError as exc:
+                raise RemoteControlError(str(exc)) from None
+            with pairing.lock:
+                _check_grant(pairing, token, permission)
+                if action == "capture":
+                    pairing.screen_frame = {k: v for k,v in result.items() if k != "base64"}
+                    result.pop("layout")
+            return result
+        if action in ("click", "drag", "scroll"):
+            with pairing.lock:
+                _check_grant(pairing, token, permission)
+                frame = pairing.screen_frame
+                if (not frame or frame["frame"] != data.get("frame")
+                        or time.monotonic()-frame["at"] > FRAME_TTL):
+                    raise RemoteControlError("frame_expired")
+                if "layout" in frame:
+                    try:
+                        return frames.pointer(_provider(), frame, data)
+                    except ValueError as exc:
+                        pairing.screen_frame = None
+                        raise RemoteControlError(str(exc)) from None
+                if action != "click":
+                    raise RemoteControlError("frame_expired")
         if action == "exec":
             return _exec(pairing, token, data)
         if action == "screen":

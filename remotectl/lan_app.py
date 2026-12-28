@@ -26,7 +26,7 @@ from .core import lan, ports
 from .core.lan_discovery import Discovery
 
 
-ACTION_LABELS = {"screen": "截图", "click": "点击", "key": "快捷键", "type": "输入", "exec": "Shell"}
+ACTION_LABELS = {"screen": "截图", "click": "点击", "scroll": "滚轮", "drag": "拖动", "key": "快捷键", "type": "输入", "exec": "Shell"}
 PRESETS = {"status": frozenset(), "control": CONTROL_ACTIONS, "observe": {"screen"},
            "desktop": CONTROL_ACTIONS - {"exec"}}
 

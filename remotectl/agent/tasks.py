@@ -106,7 +106,7 @@ def dispatch(pair, token, data, source):
         job = pair.jobs.get(ident)
         if op == "submit":
             payload = data.get("payload")
-            if not isinstance(payload, dict) or payload.get("action") not in ("exec", "key", "type", "click"):
+            if not isinstance(payload, dict) or payload.get("action") not in ("exec", "key", "type", "click", "scroll", "drag"):
                 raise Error("bad_request")
             action = payload["action"]
             if not pair.permits(token, action):

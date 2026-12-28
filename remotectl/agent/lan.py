@@ -18,7 +18,7 @@ from . import remote_control, audit, transfer, tasks
 from concurrent.futures import Future, TimeoutError
 
 
-CONTROL_ACTIONS = frozenset({"exec", "screen", "click", "type", "key"})
+CONTROL_ACTIONS = frozenset({"exec", "screen", "click", "type", "key", "scroll", "drag"})
 DURATIONS = {"15 分钟": 900, "30 分钟": 1800, "1 小时": 3600, "4 小时": 14400,
              "直到停止共享": None}
 
@@ -491,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                     metrics["active"] -= 1
                     metrics.pop("peer")
                     result = {"protocol": 1, "metrics": metrics, "paused": pairing.paused, "permissions": {
-                        "health": True, "desktop": bool(pairing.actions & {"click", "key", "type"}),
+                        "health": True, "desktop": bool(pairing.actions & {"click", "key", "type", "scroll", "drag"}),
                         "shell": "exec" in pairing.actions, **{a: a in pairing.actions for a in CONTROL_ACTIONS},
                         "file_read": pairing.folder is not None,
                         "file_write": bool(pairing.folder and pairing.folder.writable),

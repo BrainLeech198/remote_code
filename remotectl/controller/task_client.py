@@ -9,7 +9,7 @@ from ..core import lan
 OPS = {"remote_task_status": "status", "remote_task_output": "output",
        "remote_cancel_task": "cancel", "remote_list_tasks": "list"}
 ACTIONS = {"remote_exec": "exec", "remote_exec_async": "exec", "remote_key": "key",
-           "remote_type": "type", "remote_click": "click"}
+           "remote_type": "type", "remote_click": "click", "remote_scroll": "scroll", "remote_drag": "drag"}
 
 
 def call(record, name, args, request_id):

@@ -14,6 +14,7 @@ from .controller.diagnostics import inspect_target
 from .core import lan
 from .setup_help import open_setup_help
 from .task_view import TaskView
+from .preview import Preview
 
 VIRTUAL = re.compile("vmware|virtual|hyper-v|vethernet|vpn|wsl|wireguard|tailscale|tap-|zerotier|虚拟", re.I)
 DEFAULTS = dict(theme="跟随系统", name="我的电脑", port=8765, nic="", heartbeat=3, timeout=4,
@@ -122,6 +123,7 @@ class Desk:
         self.options = self.new("设置")
         self.mcp = self.new("MCP 接入")
         self.tasks = TaskView(self)
+        self.preview = Preview(self)
         self.home()
         self.diagnostics()
         self.preferences()
@@ -183,6 +185,8 @@ class Desk:
             button.configure(bg="#215ca4" if name == key else "#13263d",
                              fg="white" if name == key else "#c9daed")
         self.active = key
+        if key != str(self.preview.page):
+            self.preview.control.set(False)
         if key == str(self.tasks.page):
             self.tasks.refresh()
 
@@ -365,6 +369,7 @@ class Desk:
 
     def update(self):
         page = self.page
+        self.preview.update()
         if self.tasks.session != self.tasks.selected():
             self.tasks.reset()
         monitor = page.network.monitor
