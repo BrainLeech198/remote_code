@@ -15,7 +15,7 @@ ACTIONS = {"remote_exec": "exec", "remote_exec_async": "exec", "remote_key": "ke
 def call(record, name, args, request_id):
     def send(**data):
         result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"], validate=True),
-                             "/lan/tasks", data, record["token"], timeout=8)
+                             "/lan/tasks", data, record["token"], timeout=8, source_ip=record.get("source_ip"))
         if not isinstance(result, dict) or record["token"] in str(result):
             raise ValueError()
         return result

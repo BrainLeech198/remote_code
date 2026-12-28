@@ -16,11 +16,11 @@ def grouped(value):
 
 
 class PairDialog:
-    def __init__(self, parent, ip, port, display_name, on_connected=None):
+    def __init__(self, parent, ip, port, display_name, on_connected=None, source_ip=None):
         self.target = (ip, port)
         self.display_name = display_name
         self.on_connected = on_connected
-        self.controller = Controller()
+        self.controller = Controller(source_ip)
         self.cancelled = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pair")
         self.session_name = "LAN-" + secrets.token_hex(6)
@@ -37,7 +37,7 @@ class PairDialog:
         ttk.Label(frame, textvariable=self.step, style="Title.TLabel").pack(anchor="w")
         row = ttk.Frame(frame)
         row.pack(fill="x", pady=10)
-        ttk.Label(row, text=f"{ip}:{port}").pack(side="left")
+        ttk.Label(row, text=f"{source_ip or '系统路由'} → {ip}:{port}").pack(side="left")
         ttk.Button(row, text="复制地址", command=self.copy).pack(side="right")
         ttk.Label(frame, text="证书指纹 · SHA-256").pack(anchor="w")
         ttk.Label(frame, textvariable=self.digest, font=("Consolas", 11), wraplength=420,

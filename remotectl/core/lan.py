@@ -76,18 +76,21 @@ def server_context(der, key):
     return context
 
 
-def candidate_certificate(ip, port):
+def source_address(source_ip):
+    return (private_ip(source_ip), 0) if source_ip is not None else None
+
+
+def candidate_certificate(ip, port, source_ip=None):
     # This initial handshake sends no HTTP or application data.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    import socket
-    with socket.create_connection((ip, port), timeout=5) as sock:
+    with socket.create_connection((ip, port), timeout=5, source_address=source_address(source_ip)) as sock:
         with context.wrap_socket(sock, server_hostname=ip) as tls:
             return tls.getpeercert(binary_form=True)
 
 
-def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=None):
+def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=None, source_ip=None):
     # Trust only the locally confirmed certificate. Verify IP SAN and dates
     # during the handshake, then compare the exact certificate before HTTP.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -98,7 +101,8 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
         if deadline is None:
             # Pairing uses literal addresses. A slow command must not extend the
             # TCP or handshake budget. The operation timeout covers first byte.
-            sock = socket.create_connection((ip, port), timeout=min(timeout, 5))
+            sock = socket.create_connection((ip, port), timeout=min(timeout, 5),
+                                            source_address=source_address(source_ip))
             try:
                 sock.settimeout(min(timeout, 8))
                 conn.sock = context.wrap_socket(sock, server_hostname=ip)
@@ -107,7 +111,7 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
                 sock.close()
                 raise
         else:
-            sock = deadline.connect((ip, port))
+            sock = deadline.connect((ip, port), source_address=source_address(source_ip))
             try:
                 conn.sock = context.wrap_socket(sock, server_hostname=ip,
                                                 do_handshake_on_connect=False)

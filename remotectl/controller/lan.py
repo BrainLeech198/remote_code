@@ -8,7 +8,8 @@ from ..core import lan
 
 
 class Controller:
-    def __init__(self):
+    def __init__(self, source_ip=None):
+        self.source_ip = source_ip
         self.candidate = None
         self.approved = None
         self.pending = None
@@ -19,7 +20,7 @@ class Controller:
         ip, port = lan.private_ip(ip), int(port)
         if not 1 <= port <= 65535:
             raise ValueError("端口无效")
-        der = lan.candidate_certificate(ip, port)
+        der = lan.candidate_certificate(ip, port, self.source_ip)
         self.candidate = (ip, port, der)
         return lan.fingerprint(der)
 
@@ -34,7 +35,7 @@ class Controller:
             raise ValueError("请先核对指纹")
         ip, port, der = self.approved
         payload = {"display_name": display_name} if display_name else None
-        self.pending = lan.request(ip, port, der, "/lan/pair", payload)
+        self.pending = lan.request(ip, port, der, "/lan/pair", payload, source_ip=self.source_ip)
         return self.pending["code"]
 
     def claim(self, name):
@@ -58,17 +59,19 @@ class Controller:
     def _claim_new(self, name):
         ip, port, der = self.approved
         result = lan.request(ip, port, der, "/lan/claim",
-                             {k: self.pending[k] for k in ("id", "secret")})
+                             {k: self.pending[k] for k in ("id", "secret")}, source_ip=self.source_ip)
         if result["state"] != "approved":
             return result["state"]
         self.pending = None
         record = dict(ip=ip, port=port, der=base64.b64encode(der).decode("ascii"),
                       token=result["token"], expires=result["expires"])
+        if self.source_ip is not None:
+            record["source_ip"] = self.source_ip
         try:
             lan.save_record(name, record)
         except Exception:
             try:
-                lan.request(ip, port, der, "/lan/revoke", token=record["token"])
+                lan.request(ip, port, der, "/lan/revoke", token=record["token"], source_ip=self.source_ip)
             finally:
                 self.approved = None
             raise
@@ -80,7 +83,7 @@ class Controller:
         try:
             record = lan.load_record(name)
             lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                        "/lan/revoke", token=record["token"])
+                        "/lan/revoke", token=record["token"], source_ip=record.get("source_ip"))
             return True
         finally:
             lan.remove_record(name)

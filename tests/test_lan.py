@@ -137,6 +137,28 @@ class LanTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.claim(a["id"], a["secret"])
 
+    @unittest.skipUnless(os.name == "nt", "DPAPI")
+    def test_source_bound_session(self):
+        from remotectl.controller.monitor import Monitor
+        server, der = self.server()
+        source = "127.0.0.2"
+        with patch.object(lan, "private_ip", side_effect=lambda ip: ip):
+            controller = Controller(source)
+            controller.confirm(controller.inspect(*server.server_address))
+            code = controller.begin("local")
+            server.pairing.decide(controller.pending["id"], code, True)
+            controller.claim("bound")
+            self.assertEqual(lan.load_record("bound")["source_ip"], source)
+            Monitor("bound").probe()
+            self.assertEqual(server.pairing.metrics.peer, source)
+            self.assertTrue(Controller().disconnect("bound"))
+            self.assertFalse(server.pairing.active)
+        with patch.object(socket, "create_connection", side_effect=OSError("missing address")) as dial:
+            with self.assertRaises(OSError):
+                lan.request(*server.server_address, der, "/lan/health", source_ip="192.168.1.3")
+            self.assertEqual(dial.call_count, 1)
+            self.assertEqual(dial.call_args.kwargs["source_address"], ("192.168.1.3", 0))
+
     def test_tls_pin_pair_health_revoke(self):
         server, der = self.server()
         port = server.server_address[1]

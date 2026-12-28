@@ -54,7 +54,7 @@ class RemoteFolder:
         if len(meta) > 8191:
             raise TransferError("invalid_path")
         raw = lan.request(record["ip"], record["port"], base64.b64decode(record["der"], validate=True),
-                          "/lan/transfer", meta + b"\n" + block, record["token"], timeout=60)
+                          "/lan/transfer", meta + b"\n" + block, record["token"], timeout=60, source_ip=record.get("source_ip"))
         if action == "read":
             return raw
         data = json.loads(raw)

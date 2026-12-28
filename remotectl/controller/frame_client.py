@@ -10,7 +10,7 @@ def fetch(record, action, args):
     if "action" in args:
         raise ValueError()
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"], validate=True),
-                         "/lan/remote-control", {"action":action, **args}, record["token"], timeout=20)
+                         "/lan/remote-control", {"action":action, **args}, record["token"], timeout=20, source_ip=record.get("source_ip"))
     if not isinstance(result, dict):
         raise ValueError()
     if action == "displays":

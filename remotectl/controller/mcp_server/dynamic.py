@@ -76,7 +76,7 @@ def definitions(legacy):
 
 def status(record):
     response = lan.request(record["ip"], record["port"], base64.b64decode(record["der"], validate=True),
-                           "/lan/status", token=record["token"], timeout=4)
+                           "/lan/status", token=record["token"], timeout=4, source_ip=record.get("source_ip"))
     if response.get("protocol") != 1:
         raise ValueError()
     # Do not reflect unknown fields from a peer into tool output.
@@ -132,7 +132,7 @@ async def call(name, arguments, explicit_null):
             elif args:
                 return result(code="INVALID_ARGUMENT")
             response = await asyncio.to_thread(lan.request, record["ip"], record["port"],
-                base64.b64decode(record["der"], validate=True), "/lan/operations", args, record["token"])
+                base64.b64decode(record["der"], validate=True), "/lan/operations", args, record["token"], source_ip=record.get("source_ip"))
             keys = ("id", "request_id", "kind", "state", "received", "elapsed_ms", "queue_ms")
             return result([{k: row[k] for k in keys} for row in response["events"][:50]])
         if name in screens.NAMES:

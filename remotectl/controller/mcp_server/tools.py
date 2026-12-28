@@ -69,7 +69,7 @@ def _shell_check_request(profile, arguments):
     from ...core import lan
     record = lan.load_record(profile)
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/shell-check", arguments, record["token"], timeout=5)
+                         "/lan/shell-check", arguments, record["token"], timeout=5, source_ip=record.get("source_ip"))
     if not isinstance(result, dict):
         raise ValueError()
     state = result.get("state")
@@ -155,7 +155,7 @@ def _remote_control_request(profile, payload):
     action = payload.get("action")
     timeout = (int(payload.get("timeout_seconds", 60)) + 5) if action == "exec" else 20
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/remote-control", payload, record["token"], timeout=timeout)
+                         "/lan/remote-control", payload, record["token"], timeout=timeout, source_ip=record.get("source_ip"))
     if action == "exec":
         expected = {"command", "cwd", "exit_code", "stdout", "stderr", "timed_out",
                     "truncated", "elapsed_seconds"}
@@ -232,7 +232,7 @@ def _project_read_request(profile, payload):
     from ...core import lan
     record = lan.load_record(profile)
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/project-read", payload, record["token"], timeout=5)
+                         "/lan/project-read", payload, record["token"], timeout=5, source_ip=record.get("source_ip"))
     action = payload["action"]
     if action == "info":
         expected = {"project", "paused", "application", "excluded_defaults",
@@ -290,7 +290,7 @@ def _project_task_request(profile, payload):
     from ...core import lan
     record = lan.load_record(profile)
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/project-task", payload, record["token"], timeout=24)
+                         "/lan/project-task", payload, record["token"], timeout=24, source_ip=record.get("source_ip"))
     if not isinstance(result, dict) or any(record["token"] in v for v in result.values() if isinstance(v, str)):
         raise ValueError()
     return result
@@ -313,7 +313,7 @@ def _window_request(profile, payload):
     from ...core import lan
     record = lan.load_record(profile)
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/test-window", payload, record["token"], timeout=4)
+                         "/lan/test-window", payload, record["token"], timeout=4, source_ip=record.get("source_ip"))
     if not isinstance(result, dict):
         raise ValueError()
     if payload:
@@ -333,7 +333,7 @@ def _app_status_request(profile):
     record = lan.load_record(profile)
     token = record["token"]
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/app-status", token=token, timeout=3)
+                         "/lan/app-status", token=token, timeout=3, source_ip=record.get("source_ip"))
     if (not isinstance(result, dict) or set(result) != {"name", "state"}
             or not isinstance(result["name"], str) or not result["name"].isprintable()
             or len(result["name"]) > 64 or token in result["name"]
@@ -347,7 +347,7 @@ def _file_request(profile, payload):
     record = lan.load_record(profile)
     token = record["token"]
     result = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                         "/lan/file", payload, token)
+                         "/lan/file", payload, token, source_ip=record.get("source_ip"))
     if payload:
         if result != {"state": "pending_local_review"}:
             raise ValueError()

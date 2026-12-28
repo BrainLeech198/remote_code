@@ -28,14 +28,14 @@ class Monitor:
 
     def probe(self):
         record = lan.load_record(self.name)
-        target = (record["ip"], record["port"], base64.b64decode(record["der"]), record["token"])
+        target = (record["ip"], record["port"], base64.b64decode(record["der"]), record["token"], record.get("source_ip"))
         if self.target is None:
             self.target = target
         if self.target != target:
             raise ValueError("会话身份已变化")
         started = time.monotonic()
         reply = lan.request(*target[:3], "/lan/heartbeat", {"previous_ms": self.previous},
-                            target[3], timeout=self.prefs.get("timeout", 4))
+                            target[3], timeout=self.prefs.get("timeout", 4), source_ip=record.get("source_ip"))
         elapsed = round(1000 * (time.monotonic() - started), 2)
         if reply.get("protocol") != 1 or self.session and self.session != reply["session"]:
             raise ValueError("会话或协议不匹配")

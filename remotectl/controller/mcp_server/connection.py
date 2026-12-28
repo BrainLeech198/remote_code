@@ -67,7 +67,7 @@ def _query_lan(profile, timeout, deadline, target_state):
             return None, "session_config_error"
         target_state.publish(profile, deadline)
         response = lan.request(record["ip"], record["port"], base64.b64decode(record["der"]),
-                               "/lan/health", token=record["token"], deadline=deadline)
+                               "/lan/health", token=record["token"], deadline=deadline, source_ip=record.get("source_ip"))
         return results.health_data(response, sensitive=(record["token"], record["ip"]))
     except FileNotFoundError:
         return None, "no_session"

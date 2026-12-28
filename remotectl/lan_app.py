@@ -97,6 +97,9 @@ class LanPage:
         devices = ttk.Frame(self.tabs, padding=10)
         tools = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(self.sharing, text="共享与授权")
+        self.bind_outbound = tk.BooleanVar(value=False)
+        ttk.Checkbutton(devices, text="新连接绑定顶部所选网卡的 IPv4 地址（默认使用系统路由）",
+                        variable=self.bind_outbound).pack(anchor="w")
         self.devices = devices
         self.tabs.add(devices, text="连接设备")
         self.tabs.add(tools, text="开发工具")
@@ -875,7 +878,12 @@ class LanPage:
             if dialog.target == (ip, port) and dialog.timer is not None:
                 dialog.window.lift()
                 return
-        self.dialogs.append(PairDialog(self.frame, ip, port, self.name.get(), self.remember_session))
+        try:
+            source = self.selected_interface()[1] if self.bind_outbound.get() else None
+        except ValueError:
+            self.status.set("请刷新接口并选择可用的本机网卡")
+            return
+        self.dialogs.append(PairDialog(self.frame, ip, port, self.name.get(), self.remember_session, source))
 
     def manual(self):
         address = simpledialog.askstring("手动地址", "输入私网 IPv4 或 IPv4:端口（默认 8765）", parent=self.frame)

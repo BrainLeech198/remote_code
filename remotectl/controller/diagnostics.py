@@ -58,11 +58,13 @@ def inspect_target(profile, interface=None, listening=False, timeout=4):
         der = base64.b64decode(record["der"], validate=True)
         ip, port = record["ip"], record["port"]
         stage = "目标 TCP 端口"
-        with socket.create_connection((ip, port), timeout=timeout) as conn:
+        with socket.create_connection((ip, port), timeout=timeout,
+                                      source_address=lan.source_address(record.get("source_ip"))) as conn:
             local = conn.getsockname()[0]
             adapter = next((n for n, addr in interfaces if addr == local), "未知接口")
             route = f"{adapter} · {local} → {ip}:{port}"
-            report["出口网卡"] = ("与选择一致" if interface and interface[1] == local else
+            report["出口网卡"] = ("已绑定配对时选择的源地址" if record.get("source_ip") == local else
+                                "与选择一致" if interface and interface[1] == local else
                                 "由系统路由选择，和发现接口可能不同")
             report[stage] = "连接成功"
             stage = "TLS 握手和证书"
@@ -75,7 +77,7 @@ def inspect_target(profile, interface=None, listening=False, timeout=4):
                 report[stage] = "证书匹配"
         stage = "远程会话"
         tick = time.monotonic()
-        result = lan.request(ip, port, der, "/lan/status", token=record["token"], timeout=timeout)
+        result = lan.request(ip, port, der, "/lan/status", token=record["token"], timeout=timeout, source_ip=record.get("source_ip"))
         report["状态查询 ms"] = round((time.monotonic()-tick)*1000, 2)
         if result.get("protocol") != 1:
             raise ValueError()
