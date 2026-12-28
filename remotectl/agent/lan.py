@@ -55,6 +55,10 @@ class Pairing:
         self.active = True
         self.attempts = []
 
+    def active_tasks(self):
+        with self.lock:
+            return sum(job.finished is None for job in self.jobs.values())
+
     def event(self, kind, detail, state="成功", path=""):
         ident = self.journal.begin(self, "本机", kind)
         self.journal.change(ident, state, detail=audit.clean(detail), path=audit.clean(path),
@@ -497,6 +501,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not pairing.authorized(self.headers.get("X-LAN-Session")) or not self.metrics:
                         raise remote_control.RemoteControlError("unauthorized")
                     metrics = self.metrics.snapshot()
+                    metrics["active_tasks"] = pairing.active_tasks()
                     metrics["active"] -= 1
                     metrics.pop("peer")
                     result = {"protocol": 1, "metrics": metrics, "paused": pairing.paused, "permissions": {
@@ -523,6 +528,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         self.metrics.peer = self.client_address[0]
                     info = self.metrics.snapshot()
+                    info["active_tasks"] = pairing.active_tasks()
                     info["active"] -= 1
                     result = {"protocol": 1, "metrics": info, "control": pairing.remote_control and not pairing.paused,
                               "paused": pairing.paused,

@@ -60,6 +60,7 @@ class NetworkView:
         host = client = None
         if pairing and pairing.token and not pairing.claim_deadline:
             host = pairing.metrics.snapshot(interval, True)
+            host["active_tasks"] = pairing.active_tasks()
             if host["last_s"] is None or host["last_s"] > 10:
                 host["rtt"] = None
             self.host.configure(text=self.line(host))
@@ -95,7 +96,8 @@ class NetworkView:
                             f"抖动 {show(d['jitter'], ' ms')}    心跳失败 {show(d['loss'], '%')}"
                             f"\n累计 ↑ {show(d['sent'], ' B')}   ↓ {show(d['received'], ' B')}    "
                             f"失败 {show(d['failures'])} / 请求 {show(d['requests'])}"
-                            f"\n监测 {d['seconds']} 秒    最近心跳 {show(d['last_s'], ' 秒前')}    活动请求 {show(d['active'])}")
+                            f"\n监测 {d['seconds']} 秒    最近心跳 {show(d['last_s'], ' 秒前')}    活动请求 {show(d['active'])}"
+                            f"    受管任务 {show(d['active_tasks'])}")
         self.draw(d, interval)
 
     @staticmethod

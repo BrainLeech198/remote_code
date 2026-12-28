@@ -88,6 +88,10 @@ def status(record):
         if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0):
             raise ValueError()
         values[key] = value
+    active = metrics.get("active_tasks")
+    if active is not None and (type(active) is not int or not 0 <= active <= 2048):
+        raise ValueError()
+    values["active_tasks"] = active
     permissions = {key: response["permissions"].get(key) is True for key in (
         "health", "desktop", "shell", "screen", "click", "scroll", "drag", "key", "type", "exec", "file_read", "file_write", "file_manage", "shared_file", "project_read", "project_task",
         "shell_checks", "app_status", "test_window")}

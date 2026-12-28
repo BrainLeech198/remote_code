@@ -72,6 +72,8 @@ class TaskTests(unittest.TestCase):
         while not pair.active_commands and time.monotonic()<end:
             time.sleep(.05)
         self.assertTrue(pair.active_commands)
+        from remotectl.controller.mcp_server.dynamic import status
+        self.assertEqual(status(self.record | {"expires":pair.expires})["metrics"]["active_tasks"], 1)
         while time.monotonic() < end:
             page = self.call("task_output", task_id=self.ident)
             if "ready" in page["stdout"]:
@@ -86,3 +88,4 @@ class TaskTests(unittest.TestCase):
             time.sleep(.05)
         self.assertEqual(self.call("task_status", task_id=self.ident)["state"], "cancelled")
         self.assertFalse(pair.active_commands)
+        self.assertEqual(status(self.record | {"expires":pair.expires})["metrics"]["active_tasks"], 0)

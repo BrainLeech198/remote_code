@@ -66,6 +66,7 @@ class MetricTests(unittest.TestCase):
         with patch.object(monitor, "probe", side_effect=TimeoutError), patch.object(
                 monitor.stop, "wait") as wait:
             monitor.run()
+        self.assertEqual(monitor.last_error[1], "连接超时")
         self.assertEqual(wait.call_count, 6)
         self.assertTrue(all(0 < call.args[0] <= 30 for call in wait.call_args_list))
         self.assertEqual(monitor.status, "已断开")

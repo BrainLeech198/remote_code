@@ -17,6 +17,7 @@ class Monitor:
         self.metrics = Metrics()
         self.stop = threading.Event()
         self.status = "正在建立连接"
+        self.last_error = None
         self.reason = ""
         self.attempt = self.recoveries = self.next_at = 0
         self.remote = {}
@@ -78,6 +79,7 @@ class Monitor:
                 self.metrics.beat(None)
                 self.previous = None
                 self.reason = "连接超时" if isinstance(exc, TimeoutError) else "无法连接"
+                self.last_error = (time.time(), self.reason)
                 if not self.prefs.get("retry", True) or self.attempt >= 6:
                     self.status = "已断开"
                     break
@@ -86,6 +88,8 @@ class Monitor:
                 self.attempt += 1
                 self.status = "正在重连"
             self.stop.wait(delay)
+        if not self.stop.is_set() and self.status != "已断开":
+            self.last_error = (time.time(), self.status)
 
     def snapshot(self, interval):
         values = self.metrics.snapshot(interval, True)
@@ -95,6 +99,8 @@ class Monitor:
         for key in ("sent", "received", "up", "down", "active", "requests", "failures"):
             if key in self.remote:
                 values[key] = self.remote[key]
+        active = self.remote.get("active_tasks")
+        values["active_tasks"] = active if type(active) is int and 0 <= active <= 2048 else None
         if self.status not in ("已授权", "已连接", "已暂停"):
-            values.update(up=None, down=None, active=None, rtt=None)
+            values.update(up=None, down=None, active=None, active_tasks=None, rtt=None)
         return values

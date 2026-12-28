@@ -6,6 +6,7 @@ from pathlib import Path
 import queue
 import re
 import tempfile
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -303,6 +304,15 @@ class Desk:
                 self.route.set("会话已变化，请重新检查")
                 return
             self.report, route = result
+            monitor = page.network.monitor
+            if monitor and monitor.name == name:
+                self.report["心跳恢复次数"] = monitor.recoveries
+                last = monitor.last_error
+                if last:
+                    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last[0]))
+                    self.report["最近心跳异常"] = f"{when} · {last[1]}"
+                else:
+                    self.report["最近心跳异常"] = "本次监测暂无异常记录"
             self.route.set(route or "暂无实际路由信息")
             self.details.delete(*self.details.get_children())
             for key, value in self.report.items():
