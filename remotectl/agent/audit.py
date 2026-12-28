@@ -33,6 +33,9 @@ def describe(path, data):
         action = data.get("action")
         if isinstance(action, str):
             kind = ACTIONS.get(action, kind)
+    if path == "/lan/tasks":
+        kind = {"submit": "任务提交", "status": "任务查询", "output": "任务输出",
+                "cancel": "操作取消", "list": "任务列表"}.get(data.get("op"), "任务请求")
     if path == "/lan/transfer":
         kind = {"info": "文件校验", "list": "目录浏览", "read": "文件下载",
                 "resume": "传输准备", "append": "文件上传", "commit": "文件修改",

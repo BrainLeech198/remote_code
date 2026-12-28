@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+import threading
 
 from ..platforms import get_provider
 
@@ -47,7 +48,16 @@ def _read_output(stream):
     return raw[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"), len(raw) > MAX_OUTPUT_BYTES
 
 
-def _exec(pairing, token, data):
+def _drain(pipe, output):
+    with pipe:
+        while chunk := pipe.read1(8192):
+            # Continue draining after truncation so a full pipe cannot block exit.
+            remaining = MAX_OUTPUT_BYTES + 1 - len(output)
+            if remaining > 0:
+                output.extend(chunk[:remaining])
+
+
+def _exec(pairing, token, data, job=None):
     if set(data) - {"action", "command", "cwd", "timeout_seconds"}:
         raise RemoteControlError("bad_request")
     command = data.get("command")
@@ -77,12 +87,23 @@ def _exec(pairing, token, data):
             # Serialize launch and registration with local revocation.
             with pairing.lock:
                 _check_grant(pairing, token, "exec")
+                if job and job.cancelled:
+                    raise RemoteControlError("cancelled")
                 process = subprocess.Popen(
                     ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-                    cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                    cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if job else stdout,
+                    stderr=subprocess.PIPE if job else stderr,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 pairing.active_commands.add(process)
+                if job:
+                    job.process = process
+            readers = []
+            if job:
+                for key, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
+                    reader = threading.Thread(target=_drain, args=(pipe, job.live[key]), daemon=True)
+                    reader.start()
+                    readers.append(reader)
             started = time.monotonic()
             timed_out = False
             try:
@@ -96,8 +117,17 @@ def _exec(pairing, token, data):
             finally:
                 with pairing.lock:
                     pairing.active_commands.discard(process)
-            out, out_truncated = _read_output(stdout)
-            err, err_truncated = _read_output(stderr)
+                    if job:
+                        job.process = None
+            if job:
+                for reader in readers:
+                    reader.join(timeout=.5)
+                out, err = job.output("stdout"), job.output("stderr")
+                out_truncated, err_truncated = (len(job.live[k]) > MAX_OUTPUT_BYTES or readers[i].is_alive()
+                                                for i, k in enumerate(("stdout", "stderr")))
+            else:
+                out, out_truncated = _read_output(stdout)
+                err, err_truncated = _read_output(stderr)
         _check_grant(pairing, token, "exec")
         return {"command": command, "cwd": cwd, "exit_code": exit_code,
                 "stdout": out, "stderr": err, "timed_out": timed_out,

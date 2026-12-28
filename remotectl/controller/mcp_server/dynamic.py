@@ -10,7 +10,7 @@ import time
 from mcp import types
 
 from ...core import lan, mcp_sessions
-from . import tools, files
+from . import tools, files, tasks
 from ...agent.transfer import TransferError
 
 LIST = {"remote_list_sessions": "列出本机明确接入 Codex 的未过期会话。在线状态请单独检查。",
@@ -36,6 +36,10 @@ HINTS = {
     "FILE_NOT_FOUND": "请检查路径或传输编号。",
     "TRANSFER_INTERRUPTED": "请检查目录授权和网络，核对目标状态后再继续。",
     "REMOTE_BUSY": "请等待其他传输完成。",
+    "RESULT_UNKNOWN": "通信中断，执行结果未知。请查询原任务编号，禁止重放。",
+    "COMMAND_FAILED": "命令失败，请检查返回码与输出。",
+    "COMMAND_TIMEOUT": "命令执行超时，请检查任务状态。",
+    "REQUEST_CONFLICT": "该请求编号已绑定其他操作，请核对原任务。",
     "INVALID_ARGUMENT": "必须提供明确的 session_id 和符合工具定义的参数。",
 }
 
@@ -45,6 +49,7 @@ def definitions(legacy):
         legacy.append(types.Tool(name=name, description=description,
                                  inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
                                  annotations=types.ToolAnnotations(readOnlyHint=True)))
+    tasks.definitions(legacy)
     legacy.extend(files.definitions())
     for tool in legacy:
         if tool.name not in LIST:
@@ -105,6 +110,17 @@ async def call(name, arguments, explicit_null):
     ident = candidate
     try:
         ref, record = await asyncio.to_thread(mcp_sessions.resolve, ident)
+        if name in tasks.OPS or name in tasks.ACTIONS:
+            if name in tasks.ACTIONS and "request_id" in args:
+                import re
+                supplied = args.pop("request_id")
+                if not isinstance(supplied, str) or not re.fullmatch("[a-f0-9]{24,64}", supplied):
+                    return result(code="INVALID_ARGUMENT")
+                request_id = supplied
+            task = await asyncio.to_thread(tasks.call, record, name, args, request_id)
+            code = {"unknown": "RESULT_UNKNOWN", "failed": "COMMAND_FAILED",
+                    "timeout": "COMMAND_TIMEOUT"}.get(task.get("state")) if name in tasks.ACTIONS else None
+            return result(task, code)
         if name in files.OPERATIONS:
             return result(await asyncio.to_thread(files.call, ref, name, args))
         if name in CHECK:
@@ -114,7 +130,7 @@ async def call(name, arguments, explicit_null):
     except FileNotFoundError:
         return result(code="SESSION_NOT_FOUND")
     except (lan.LanRequestError, TransferError) as exc:
-        return result(code={"request_rejected": "MCP_CONFIG_OUTDATED", "not_found": "FILE_NOT_FOUND",
+        return result(code={"request_conflict": "REQUEST_CONFLICT", "request_rejected": "MCP_CONFIG_OUTDATED", "not_found": "FILE_NOT_FOUND",
                             "bad_request": "INVALID_ARGUMENT", "busy": "REMOTE_BUSY",
                             "grant_changed": "PERMISSION_DENIED"}.get(exc.code, "PERMISSION_DENIED"))
     except ssl.SSLCertVerificationError:

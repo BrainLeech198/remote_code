@@ -282,3 +282,12 @@ python -m remotectl tools --format schema --raw
 - `remote_compare_files(path, destination)` 比较远程 path 和本地 destination。
 - `remote_download_file(path, destination, overwrite)` 和 `remote_upload_file(path, destination, overwrite)` 以源端相对路径和目标端相对路径创建后台任务，默认拒绝覆盖。
 - `remote_transfer_status(transfer_id)` 查询该进程内任务的状态、字节、速率和校验结果。`remote_cancel_transfer(transfer_id)` 请求在下一检查点取消。任务编号仅在当前 MCP 进程中有效，分块文件保留在磁盘上。
+
+### 动态入口的受管任务
+
+`remote_exec_async` 与 `remote_exec` 使用相同命令参数。动态入口的这两个工具以及 `remote_key`、`remote_type`、`remote_click` 支持可选的 `request_id`，使用 24 至 64 个小写十六进制字符。建议调用前生成并保留唯一编号。相同会话内同一编号、同一参数只提交一次，不同参数复用编号将被拒绝。未指定时 MCP 自动生成，不能用新的调用编号代替原任务查询。
+
+- 调用 `remote_task_status(task_id)` 查看状态和返回码，`remote_list_tasks` 查看当前权限范围内的近期任务。
+- `remote_task_output(task_id, offset)` 可以在执行期间读取输出，偏移按字符计算。每页最多各 4096 个字符，每路最多保留 64 KiB 原始输出。注意输出可能含敏感信息。
+- `remote_cancel_task(task_id)` 请求终止受管进程。请查询最终状态。已发生的键鼠操作和外部程序行为无法回滚。
+- 所有工具均需传入原 session_id。提交响应丢失时只查询原任务。结果未知时禁止自动重放。任务记录保存在被控端当前共享会话内，授权撤销或进程退出后不能再查询。每个会话最多登记 2048 个编号。旧固定入口和旧版项目任务接口没有这项去重保证。

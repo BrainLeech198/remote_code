@@ -14,7 +14,7 @@ from ..core.metrics import Metrics
 from .app_status import probe
 from .command_check import CHECKS, run_check
 from .project_readonly import ProjectReadError, ProjectReadOnly
-from . import remote_control, audit, transfer
+from . import remote_control, audit, transfer, tasks
 from concurrent.futures import Future, TimeoutError
 
 
@@ -46,6 +46,7 @@ class Pairing:
         self.remote_control = False
         self.screen_frame = None
         self.active_commands = set()
+        self.jobs = {}
         self.control_slot = threading.Lock()
         self.probe_slot = threading.Lock()
         self.token = None
@@ -123,6 +124,7 @@ class Pairing:
                 raise ValueError("权限范围无效")
             item["state"] = "approved" if allow else "rejected"
             if allow:
+                self.jobs = {}
                 self.metrics = Metrics()
                 self.audit_session = secrets.token_hex(8)
                 self.partner_name = item.get("display_name") or "未提供名称"
@@ -195,6 +197,7 @@ class Pairing:
 
     def cancel_commands(self):
         with self.lock:
+            tasks.cancel_all(self)
             count = 0
             for process in tuple(self.active_commands):
                 try:
@@ -284,6 +287,8 @@ class Handler(BaseHTTPRequestHandler):
             limit = (262144 if self.path == "/lan/file" else
                      (4096 if self.path == "/lan/project-read" else
                       (131072 if self.path == "/lan/remote-control" else 2048)))
+            if self.path == "/lan/tasks":
+                limit = 131072
             if self.path == "/lan/transfer":
                 limit = transfer.CHUNK + 8192
             if not 0 < size <= limit or self.headers.get("Transfer-Encoding"):
@@ -331,6 +336,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = pairing.begin(name)
             elif self.path == "/lan/claim" and set(data) == {"id", "secret"}:
                 result = pairing.claim(data["id"], data["secret"])
+            elif self.path == "/lan/tasks":
+                token = self.headers.get("X-LAN-Session")
+                result = tasks.dispatch(pairing, token, data, self.client_address[0])
+                with pairing.lock:
+                    if not pairing.authorized(token) or pairing.paused:
+                        raise remote_control.RemoteControlError("unauthorized")
             elif self.path == "/lan/transfer":
                 token = self.headers.get("X-LAN-Session")
                 folder = pairing.folder
@@ -550,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
                     code = "not_found"
             if isinstance(exc, OSError) and (exc.errno == 28 or getattr(exc, "winerror", None) == 112):
                 code = "disk_space_insufficient"
-            if code not in {"grant_changed", "disk_space_insufficient", "checksum_mismatch", "invalid_offset", "conflict",
+            if code not in {"request_conflict", "grant_changed", "disk_space_insufficient", "checksum_mismatch", "invalid_offset", "conflict",
                             "short_write", "cancelled", "invalid_size", "invalid_hash", "invalid_chunk", "paused", "out_of_scope", "invalid_path", "secure_open_unavailable",
                                 "binary_file", "not_utf8_text", "directory_too_large", "expired",
                                 "unauthorized", "not_found", "bad_request", "unsupported",

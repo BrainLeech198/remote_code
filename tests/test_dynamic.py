@@ -22,7 +22,7 @@ class SessionTests(unittest.TestCase):
         self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.enterContext(patch.object(lan, "private_ip", side_effect=lambda x: x))
 
-    def target(self, name):
+    def target(self, name, control=False):
         der, key = lan.certificate("127.0.0.1")
         server = Server(("127.0.0.1", 0), lan.server_context(der, key))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -31,7 +31,7 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(server.stop)
         pair = server.pairing
         pending = pair.begin("tester")
-        pair.decide(pending["id"], pending["code"], True)
+        pair.decide(pending["id"], pending["code"], True, remote_control=control)
         pair.claim(pending["id"], pending["secret"])
         record = dict(ip="127.0.0.1", port=server.server_address[1],
                       der=base64.b64encode(der).decode(), token=pair.token, expires=pair.expires)
@@ -50,7 +50,7 @@ class SessionTests(unittest.TestCase):
 
     def test_dynamic_stdio(self):
         from mcp import Client, StdioServerParameters
-        first, a = self.target("first")
+        first, a = self.target("first", control=True)
         second, b = self.target("second")
         code = ("from remotectl.core import lan; lan.private_ip=lambda x:x; "
                 "from remotectl.__main__ import main; main(['mcp', '--sessions'])")
@@ -76,6 +76,14 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(items[0]["session_id"], ref.session_id)
                 self.assertFalse((await call("remote_health"))["ok"])
                 self.assertTrue((await call("remote_health", session_id=ref.session_id))["ok"])
+                task = await call("remote_exec_async", session_id=ref.session_id,
+                                  command="Write-Output fixture", request_id="d"*24)
+                self.assertTrue(task["ok"], task)
+                cached = await call("remote_exec", session_id=ref.session_id,
+                                    command="Write-Output fixture", request_id="d"*24)
+                self.assertEqual(cached["data"]["stdout"].strip(), "fixture")
+                self.assertEqual(cached["data"]["exit_code"], 0)
+                self.assertEqual(len(first.pairing.jobs), 1)
                 from remotectl.agent.transfer import Folder
                 left, right = self.home / "local", self.home / "remote"
                 left.mkdir()
