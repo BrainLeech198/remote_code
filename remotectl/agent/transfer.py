@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import threading
+import zlib
 
 from . import windows_secure as win
 from .project_readonly import ProjectReadOnly
@@ -35,6 +36,25 @@ def check_hash(digest):
         raise TransferError("invalid_hash")
 
 
+def compress(block):
+    packed = zlib.compress(block, 1)
+    return b"Z" + packed if len(packed) < len(block) else b"R" + block
+
+
+def decompress(block):
+    if block[:1] == b"R" and len(block) <= CHUNK+1:
+        return block[1:]
+    if block[:1] == b"Z":
+        try:
+            decoder = zlib.decompressobj()
+            result = decoder.decompress(block[1:], CHUNK+1)
+            if decoder.eof and not decoder.unused_data and len(result) <= CHUNK:
+                return result
+        except zlib.error:
+            pass
+    raise TransferError("invalid_chunk")
+
+
 class Rename(ctypes.Structure):
     _fields_ = [("replace", wintypes.BOOLEAN), ("root", wintypes.HANDLE),
                 ("length", wintypes.ULONG), ("name", wintypes.WCHAR * 256)]
@@ -58,11 +78,12 @@ def publish(handle, parent, name, overwrite):
 
 
 class Folder:
-    def __init__(self, path, *, writable=False):
+    def __init__(self, path, *, writable=False, manage=False):
         if os.name != "nt":
             raise TransferError("secure_open_unavailable")
         self.project = ProjectReadOnly(Path(path))
         self.writable = writable
+        self.manage = writable and manage
         self.grant = secrets.token_hex(16)
         self.progress = None
         self.lock = threading.Lock()
@@ -129,13 +150,55 @@ class Folder:
                 yield file, parent, handle, parts[-1]
 
     def listing(self, path, offset=0):
-        self.parts(path)
+        parts = self.parts(path)
+        if type(offset) is not int or not 0 <= offset <= 5000:
+            raise TransferError("invalid_offset")
         with self.lock:
             self.check()
-            page = self.project.list(path, offset, 100)
-            page["entries"] = [item for item in page["entries"]
-                               if not item["name"].casefold().startswith(PREFIX)]
-            return page
+            root = self.project._windows_root
+            chain = win.open_components(root, parts, directory=True)
+            try:
+                items = win.list_directory(chain.handle if chain else root, timestamps=True)
+            finally:
+                if chain:
+                    chain.close()
+        entries = []
+        for name, kind, size, modified in items:
+            try:
+                self.parts(name)
+            except ValueError:
+                continue
+            if kind in ("file", "directory"):
+                entries.append(dict(name=name,type=kind,size=size,modified_ns=modified))
+        entries.sort(key=lambda e:(e["type"]!="directory",e["name"].casefold()))
+        return {"path":path, "entries":entries[offset:offset+100],
+                "next_offset":offset+100 if offset+100 < len(entries) else None}
+
+    def manage_entry(self, path, directory, new_name=None):
+        if not self.manage or type(directory) is not bool:
+            raise TransferError("unauthorized")
+        parts = self.parts(path)
+        if new_name is not None and len(self.parts(new_name)) != 1:
+            raise TransferError("invalid_path")
+        with self.parent(parts) as parent:
+            handle = win._open_relative(parent, parts[-1], directory, share=0, access_extra=DELETE)
+            try:
+                kernel,_ = win._api()
+                if not directory and win._standard_info(kernel,handle).NumberOfLinks != 1:
+                    raise TransferError("out_of_scope")
+                self.check()
+                if new_name is not None:
+                    publish(handle,parent,new_name,False)
+                else:
+                    # FileDispositionInfo removes only this open object, never a tree.
+                    flag = wintypes.BOOL(True)
+                    fn = kernel.SetFileInformationByHandle
+                    fn.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+                    if not fn(handle,4,ctypes.byref(flag),ctypes.sizeof(flag)):
+                        raise ctypes.WinError(ctypes.get_last_error())
+            finally:
+                win.close(handle)
+        return {"path":path,"name":new_name}
 
     def mkdir(self, path):
         if not self.writable:
@@ -209,22 +272,30 @@ def dispatch(folder, data, block, guard):
     if block and action != "append":
         raise TransferError("bad_request")
     if action == "open":
-        return {"grant": folder.grant, "writable": folder.writable}
+        return {"grant": folder.grant, "writable": folder.writable, "manage": folder.manage, "compression": True}
     if data.get("grant") != folder.grant:
         raise TransferError("grant_changed")
     if action == "info":
         return folder.info(path, guard)
     if action == "list":
         return folder.listing(path, data.get("offset", 0))
+    if action == "rename":
+        if not isinstance(data.get("new_name"), str):
+            raise TransferError("invalid_path")
+        return folder.manage_entry(path, data["directory"], data["new_name"])
+    if action == "delete":
+        return folder.manage_entry(path, data["directory"])
     if action == "mkdir":
         return folder.mkdir(path)
     if action == "read":
         chunk = folder.read(path, data["offset"])
         folder.progress = ("下载", path, data["offset"] + len(chunk), data.get("size"))
-        return chunk
+        return compress(chunk) if data.get("compressed") is True else chunk
     if action == "resume":
         return folder.resume(path, data["sha256"], data["size"], data.get("reset") is True)
     if action == "append":
+        if data.get("compressed") is True:
+            block = decompress(block)
         result = folder.append(path, data["sha256"], data["size"], data["offset"], block)
         folder.progress = ("上传", path, result["offset"], data["size"])
         return result

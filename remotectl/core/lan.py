@@ -122,7 +122,7 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
                  (524288 if path == "/lan/test-window" else
                   (262144 if path == "/lan/file" else 65536)))
         if binary:
-            limit = 1024 * 1024
+            limit = 1024 * 1024 + 1
         data = response.read(limit + 1)
         if binary and response.status == 200:
             if len(data) > limit or response.getheader("Content-Length") != str(len(data)):

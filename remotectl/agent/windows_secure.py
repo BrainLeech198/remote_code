@@ -219,7 +219,7 @@ def read_tail(handle, tail_bytes):
     return buffer.raw[:read.value], size > tail_bytes
 
 
-def list_directory(handle, maximum=5000):
+def list_directory(handle, maximum=5000, *, timestamps=False):
     """Enumerate FILE_DIRECTORY_INFORMATION records on the open directory handle."""
     _, ntdll = _api()
     entries = []
@@ -255,7 +255,8 @@ def list_directory(handle, maximum=5000):
                     kind, size = "directory", None
                 else:
                     kind, size = "file", max(0, file_size)
-                entries.append((name, kind, size))
+                modified = (int.from_bytes(chunk[24:32], "little") - 116444736000000000)*100
+                entries.append((name, kind, size, modified) if timestamps else (name, kind, size))
             if not next_offset:
                 break
             offset += next_offset

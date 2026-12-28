@@ -137,3 +137,58 @@ class TransferTests(unittest.TestCase):
             print(f"size={size} elapsed={time.monotonic()-started:.2f}s health={checks} SHA256={sha}",flush=True)
             target.unlink()
             path.unlink()
+
+    def test_scoped_metadata_mutations(self):
+        (self.remote/"original.txt").write_text("fixture")
+        with self.assertRaisesRegex(lan.LanRequestError,"unauthorized"):
+            self.b.manage_entry("original.txt",False)
+        self.host.manage=True
+        self.b.manage_entry("original.txt",False,"renamed.txt")
+        self.assertEqual((self.remote/"renamed.txt").read_text(),"fixture")
+        with self.assertRaises(lan.LanRequestError):
+            self.b.manage_entry("renamed.txt",False,"../outside.txt")
+        self.b.manage_entry("renamed.txt",False)
+        self.assertFalse((self.remote/"renamed.txt").exists())
+        self.b.mkdir("folder")
+        (self.remote/"folder"/"still-here").write_bytes(b"fixture")
+        with self.assertRaises(lan.LanRequestError):
+            self.b.manage_entry("folder",True)
+        self.assertTrue((self.remote/"folder"/"still-here").exists())
+
+    def test_conflicts_folder_compression_and_differences(self):
+        from remotectl.controller.transfer import differences
+        source = self.local/"中文 root"
+        (source/"nested"/"empty").mkdir(parents=True)
+        for i in range(12):
+            (source/"nested"/f"{i}.txt").write_bytes(bytes([i])*2048)
+        (source/"abc").write_bytes(b"hello"*300000)
+        job=Copy(compressed=True)
+        summary = job.run(self.a,self.b,source.name,"mirror",directory=True)
+        self.assertEqual(summary["files"],13)
+        self.assertTrue((self.remote/"mirror"/"nested"/"empty").is_dir())
+        self.assertFalse(differences(self.a,self.b,"mirror",source.name)["entries"])
+        result = Copy().run(self.a,self.b,source.name+"/abc","mirror/abc",policy="跳过")
+        self.assertTrue(result["skipped"])
+        result = Copy().run(self.a,self.b,source.name+"/abc","mirror/abc",policy="保留两份")
+        self.assertEqual(result["path"],"mirror/abc (1)")
+        Copy(compressed=True).run(self.b,self.a,"mirror/abc","returned")
+        self.assertEqual((self.local/"returned").read_bytes(),(source/"abc").read_bytes())
+        (source/"abc").write_bytes(b"new")
+        result = Copy().run(self.a,self.b,source.name+"/abc","mirror/abc",policy="比较差异")
+        self.assertFalse(result["equal"])
+        self.assertNotEqual((self.remote/"mirror"/"abc").read_bytes(),b"new")
+        Copy().run(self.a,self.b,source.name+"/abc","mirror/abc",policy="仅变化")
+        self.assertEqual((self.remote/"mirror"/"abc").read_bytes(),b"new")
+
+    def test_deflate_limit_and_disk_full(self):
+        import zlib
+        from remotectl.agent.transfer import decompress
+        with self.assertRaisesRegex(TransferError,"invalid_chunk"):
+            decompress(b"Z"+zlib.compress(b"x"*(CHUNK+10)))
+        (self.local/"input").write_bytes(b"data")
+        (self.remote/"output").write_bytes(b"safe")
+        job = Copy()
+        with patch.object(self.host,"append",side_effect=OSError(28,"disk full")):
+            with self.assertRaisesRegex(lan.LanRequestError, "disk_space_insufficient"):
+                job.run(self.a,self.b,"input","output",overwrite=True)
+        self.assertEqual((self.remote/"output").read_bytes(),b"safe")

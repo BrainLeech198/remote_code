@@ -17,7 +17,7 @@ ACTIONS = {"capture": "屏幕截图", "displays": "显示器查询", "scroll": "
 ROUTES = {"/lan/status": "会话状态", "/lan/heartbeat": "连接心跳", "/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
           "/lan/health": "健康检查", "/lan/app-status": "应用状态", "/lan/shell-check": "Shell 检查",
           "/lan/project-task": "项目任务", "/lan/test-window": "测试窗口"}
-RISK = {"执行命令", "项目任务", "文本输入", "快捷键", "鼠标点击", "修改建议", "文件修改", "权限变更"}
+RISK = {"执行命令", "项目任务", "文本输入", "快捷键", "鼠标点击", "修改建议", "文件修改", "权限变更", "文件重命名", "文件删除", "新建目录"}
 
 
 def clean(value, limit=512):
@@ -40,11 +40,13 @@ def describe(path, data):
     if path == "/lan/transfer":
         kind = {"info": "文件校验", "list": "目录浏览", "read": "文件下载",
                 "resume": "传输准备", "append": "文件上传", "commit": "文件修改",
-                "mkdir": "新建目录"}.get(data.get("action"), "文件请求")
+                "rename": "文件重命名", "delete": "文件删除", "mkdir": "新建目录"}.get(data.get("action"), "文件请求")
     if path == "/lan/file":
         kind = "修改建议" if data else "文件读取"
     detail = ""
-    if kind == "文本输入" and isinstance(data.get("text"), str):
+    if kind == "文件重命名":
+        detail = clean(data.get("new_name"))
+    elif kind == "文本输入" and isinstance(data.get("text"), str):
         detail = f"{len(data['text'])} 个字符"
     elif kind == "执行命令":
         detail = clean(data.get("command"), 32768)

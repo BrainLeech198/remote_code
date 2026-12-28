@@ -19,7 +19,7 @@ def select(rows, query, mode, since):
             continue
         if mode == "高风险" and row["kind"] not in RISK:
             continue
-        if mode == "文件变更" and row["kind"] not in ("修改建议", "文件修改"):
+        if mode == "文件变更" and row["kind"] not in ("修改建议", "文件修改", "文件重命名", "文件删除", "新建目录"):
             continue
         content = " ".join(str(row.get(k, "")) for k in (
             "kind", "state", "source", "device", "session", "path", "detail", "id", "cwd"))

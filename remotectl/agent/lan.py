@@ -300,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(body) != size:
                     raise ValueError()
                 body, sep, block = body.partition(b"\n")
-                if not sep or len(body) > 8191 or len(block) > transfer.CHUNK:
+                if not sep or len(body) > 8191 or len(block) > transfer.CHUNK+1:
                     raise ValueError()
             data = json.loads(body)
             if not isinstance(data, dict):
@@ -493,6 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"protocol": 1, "metrics": metrics, "paused": pairing.paused, "permissions": {
                         "health": True, "desktop": bool(pairing.actions & {"click", "key", "type", "scroll", "drag"}),
                         "shell": "exec" in pairing.actions, **{a: a in pairing.actions for a in CONTROL_ACTIONS},
+                        "file_manage": bool(pairing.folder and pairing.folder.manage),
                         "file_read": pairing.folder is not None,
                         "file_write": bool(pairing.folder and pairing.folder.writable),
                         "shared_file": pairing.shared_file is not None,
