@@ -3,6 +3,7 @@ import asyncio
 import base64
 import http.client
 import math
+import re
 import secrets
 import ssl
 import time
@@ -23,6 +24,9 @@ CHECK = {"remote_connection_status": "验证指定会话、权限、协议和剩
 ID = {"type": "string", "pattern": "^[0-9a-f]{64}$",
       "description": "从 remote_list_sessions 取得并向用户确认的目标编号，禁止自动替换。"}
 HINTS = {
+    "CHECKSUM_MISMATCH": "校验失败，请保留原文件并检查源文件是否变化。",
+    "FILE_TOO_LARGE": "文件过大，请检查传输限制。",
+    "DISK_SPACE_INSUFFICIENT": "请在目标磁盘释放空间后继续。",
     "SESSION_NOT_FOUND": "请重新列出会话，并在桌面端接入目标。",
     "SESSION_EXPIRED": "请重新配对并接入 Codex。",
     "MCP_CONFIG_OUTDATED": "会话已变化或对端版本不兼容，请核对设备和版本。",
@@ -50,6 +54,13 @@ def definitions(legacy):
         legacy.append(types.Tool(name=name, description=description,
                                  inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
                                  annotations=types.ToolAnnotations(readOnlyHint=True)))
+    for name, desc in (("remote_operation_history", "查询当前会话最近 50 条操作的状态元数据。"),
+                       ("remote_operation_status", "按当前会话的操作请求编号查询状态。")):
+        query = name.endswith("_status")
+        legacy.append(types.Tool(name=name, description=desc, annotations=types.ToolAnnotations(readOnlyHint=True),
+                                 inputSchema={"type": "object", "additionalProperties": False,
+                                              "required": ["request_id"] if query else [],
+                                              "properties": {"request_id": {"type": "string", "pattern": "^[a-f0-9]{24,64}$"}} if query else {}}))
     screens.definitions(legacy)
     tasks.definitions(legacy)
     legacy.extend(files.definitions())
@@ -98,7 +109,9 @@ async def call(name, arguments, explicit_null):
                                    "request_id": request_id, "data": data, "error": error,
                                    "status": "completed" if not error else "failed",
                                    "elapsed_ms": round(1000*(time.monotonic()-started), 2),
-                                   "timing": {"queue_ms": None, "execution_ms": None, "transport_ms": None}})
+                                   "timing": {"queue_ms": None, "execution_ms": data.get("execution_ms")
+                                              if isinstance(data, dict) and name in tasks.ACTIONS else None,
+                                              "transport_ms": None}})
     if explicit_null or (arguments is not None and not isinstance(arguments, dict)):
         return result(code="INVALID_ARGUMENT")
     args = dict(arguments or {})
@@ -112,12 +125,21 @@ async def call(name, arguments, explicit_null):
     ident = candidate
     try:
         ref, record = await asyncio.to_thread(mcp_sessions.resolve, ident)
+        if name in ("remote_operation_history", "remote_operation_status"):
+            if name.endswith("_status"):
+                if set(args) != {"request_id"} or not re.fullmatch("[a-f0-9]{24,64}", str(args["request_id"])):
+                    return result(code="INVALID_ARGUMENT")
+            elif args:
+                return result(code="INVALID_ARGUMENT")
+            response = await asyncio.to_thread(lan.request, record["ip"], record["port"],
+                base64.b64decode(record["der"], validate=True), "/lan/operations", args, record["token"])
+            keys = ("id", "request_id", "kind", "state", "received", "elapsed_ms", "queue_ms")
+            return result([{k: row[k] for k in keys} for row in response["events"][:50]])
         if name in screens.NAMES:
             captured = await asyncio.to_thread(screens.call, record, name, args)
             return result(captured) if name == "remote_list_displays" else captured
         if name in tasks.OPS or name in tasks.ACTIONS:
             if name in tasks.ACTIONS and "request_id" in args:
-                import re
                 supplied = args.pop("request_id")
                 if not isinstance(supplied, str) or not re.fullmatch("[a-f0-9]{24,64}", supplied):
                     return result(code="INVALID_ARGUMENT")
@@ -137,7 +159,9 @@ async def call(name, arguments, explicit_null):
     except FileNotFoundError:
         return result(code="SESSION_NOT_FOUND")
     except (lan.LanRequestError, TransferError) as exc:
-        return result(code={"request_conflict": "REQUEST_CONFLICT", "request_rejected": "MCP_CONFIG_OUTDATED", "not_found": "FILE_NOT_FOUND",
+        return result(code={"checksum_mismatch": "CHECKSUM_MISMATCH", "disk_space_insufficient": "DISK_SPACE_INSUFFICIENT",
+                            "invalid_size": "FILE_TOO_LARGE", "timeout": "TRANSFER_INTERRUPTED",
+                            "request_conflict": "REQUEST_CONFLICT", "request_rejected": "MCP_CONFIG_OUTDATED", "not_found": "FILE_NOT_FOUND",
                             "bad_request": "INVALID_ARGUMENT", "busy": "REMOTE_BUSY",
                             "grant_changed": "PERMISSION_DENIED"}.get(exc.code, "PERMISSION_DENIED"))
     except ssl.SSLCertVerificationError:

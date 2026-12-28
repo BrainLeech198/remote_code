@@ -121,7 +121,7 @@ def dispatch(pair, token, data, source):
                 raise Error("busy")
             job = pair.jobs[ident] = Job(ident, fingerprint, action)
             ticket = pair.journal.begin(pair, source)
-            pair.journal.change(ticket, "权限检查", request_id=ident,
+            pair.journal.change(ticket, "权限检查", request_id=ident, authenticated=True,
                                 **audit.describe("/lan/remote-control", payload))
             pair.journal.change(ticket, "等待执行")
             try:

@@ -313,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 supplied = self.headers.get("X-LAN-Session", "")
                 if (pairing.token and time.time() < pairing.expires and supplied.isascii()
                         and hmac.compare_digest(pairing.token, supplied)):
+                    details.update(authenticated=True, session=pairing.audit_session)
                     self.metrics = pairing.metrics
                     self.metrics.enter()
                     if self.path == "/lan/file" and pairing.shared_file:
@@ -483,6 +484,14 @@ class Handler(BaseHTTPRequestHandler):
                     if not pairing.authorized(token) or pairing.diagnostic_app is not app:
                         raise ValueError()
                     result = {"name": app[0], "state": state}
+            elif self.path == "/lan/operations" and set(data) <= {"request_id"}:
+                with pairing.lock:
+                    if not pairing.authorized(self.headers.get("X-LAN-Session")) or pairing.paused:
+                        raise remote_control.RemoteControlError("unauthorized")
+                    query = data.get("request_id")
+                    if data and (not isinstance(query, str) or not 24 <= len(query) <= 64):
+                        raise ValueError()
+                    result = {"events": journal.operations(pairing.audit_session, query)}
             elif self.path == "/lan/status" and not data:
                 with pairing.lock:
                     if not pairing.authorized(self.headers.get("X-LAN-Session")) or not self.metrics:

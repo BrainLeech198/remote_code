@@ -64,6 +64,34 @@ class TransferTests(unittest.TestCase):
                 Copy().run(self.b, self.a, name, f"{size}.copy")
                 self.assertEqual((self.local/f"{size}.copy").read_bytes(), data)
 
+    def test_resume_after_disconnect_and_many_files(self):
+        data = os.urandom(CHUNK*3)
+        (self.local/"interrupted.bin").write_bytes(data)
+        append = self.b.append
+        def interrupt(*args):
+            if args[3]:
+                raise ConnectionResetError()
+            return append(*args)
+        first = Copy()
+        first.retries = 3
+        with patch.object(self.b, "append", side_effect=interrupt):
+            with self.assertRaises(ConnectionResetError):
+                first.run(self.a, self.b, "interrupted.bin", "target.bin")
+        self.assertFalse((self.remote/"target.bin").exists())
+        with patch.object(self.b, "append", wraps=append) as resumed:
+            Copy().run(self.a, self.b, "interrupted.bin", "target.bin")
+            self.assertEqual(resumed.call_args_list[0].args[3], CHUNK)
+        self.assertEqual(hashlib.sha256(data).digest(),
+                         hashlib.sha256((self.remote/"target.bin").read_bytes()).digest())
+        tree = self.local/"small"
+        tree.mkdir()
+        for i in range(128):
+            (tree/f"{i}.txt").write_bytes(os.urandom(i))
+        Copy().run(self.a, self.b, "small", "small", directory=True)
+        for src in tree.iterdir():
+            self.assertEqual(hashlib.sha256(src.read_bytes()).digest(),
+                             hashlib.sha256((self.remote/"small"/src.name).read_bytes()).digest())
+
     def test_corruption_and_conflict_never_clobber(self):
         dest = self.remote/"safe.bin"
         dest.write_bytes(b"original")

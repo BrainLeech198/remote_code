@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import tempfile
 import time
@@ -95,7 +96,16 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
     conn = http.client.HTTPSConnection(ip, port, context=context, timeout=timeout)
     try:
         if deadline is None:
-            conn.connect()
+            # Pairing uses literal addresses. A slow command must not extend the
+            # TCP or handshake budget. The operation timeout covers first byte.
+            sock = socket.create_connection((ip, port), timeout=min(timeout, 5))
+            try:
+                sock.settimeout(min(timeout, 8))
+                conn.sock = context.wrap_socket(sock, server_hostname=ip)
+                conn.sock.settimeout(timeout)
+            except BaseException:
+                sock.close()
+                raise
         else:
             sock = deadline.connect((ip, port))
             try:
@@ -117,7 +127,10 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
         if token:
             headers["X-LAN-Session"] = token
         conn.request("POST", path, body, headers)
+        channel = conn.sock
         response = conn.getresponse()
+        if deadline is None and channel.fileno() != -1:
+            channel.settimeout(min(timeout, 15 if binary else 10))
         limit = (8 * 1024 * 1024 if path == "/lan/remote-control" else
                  (524288 if path == "/lan/test-window" else
                   (262144 if path == "/lan/file" else 65536)))

@@ -22,7 +22,7 @@ def select(rows, query, mode, since):
         if mode == "文件变更" and row["kind"] not in ("修改建议", "文件修改", "文件重命名", "文件删除", "新建目录"):
             continue
         content = " ".join(str(row.get(k, "")) for k in (
-            "kind", "state", "source", "device", "session", "path", "detail", "id", "cwd"))
+            "kind", "state", "source", "device", "session", "path", "detail", "id", "request_id", "cwd"))
         if all(word in content.casefold() for word in query.casefold().split()):
             yield row
 
@@ -30,8 +30,8 @@ def select(rows, query, mode, since):
 def grouped(rows):
     buckets = {}
     for row in rows:
-        if row["kind"] in ("连接心跳", "健康检查", "屏幕截图", "鼠标移动") and row["state"] == "成功":
-            key = (row["session"], row["source"], row["kind"], int(row["received"] // 10))
+        if row["kind"] in ("连接心跳", "健康检查", "屏幕截图", "鼠标移动", "任务查询", "任务输出", "文件下载", "文件上传") and row["state"] == "成功":
+            key = (row["session"], row["source"], row["kind"], row.get("path"), int(row["received"] // 10))
         else:
             key = row["id"]
         buckets.setdefault(key, []).append(row)

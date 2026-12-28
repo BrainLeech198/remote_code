@@ -84,6 +84,12 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(cached["data"]["stdout"].strip(), "fixture")
                 self.assertEqual(cached["data"]["exit_code"], 0)
                 self.assertEqual(len(first.pairing.jobs), 1)
+                history = await call("remote_operation_history", session_id=ref.session_id)
+                self.assertNotIn("fixture", str(history))
+                self.assertTrue(history["data"])
+                entry = await call("remote_operation_status", session_id=ref.session_id, request_id="d"*24)
+                self.assertEqual(entry["data"][0]["kind"], "执行命令")
+                self.assertNotIn("detail", entry["data"][0])
                 from remotectl.agent.transfer import Folder
                 left, right = self.home / "local", self.home / "remote"
                 left.mkdir()

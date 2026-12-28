@@ -14,7 +14,7 @@ ACTIONS = {"capture": "屏幕截图", "displays": "显示器查询", "scroll": "
            "exec": "执行命令", "type": "文本输入", "key": "快捷键", "screen": "屏幕截图",
            "click": "鼠标点击", "read": "文件读取", "list": "目录浏览", "info": "项目状态",
            "audit": "项目审计", "app_status": "应用状态", "shell_check": "Shell 检查"}
-ROUTES = {"/lan/status": "会话状态", "/lan/heartbeat": "连接心跳", "/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
+ROUTES = {"/lan/operations": "查询操作记录", "/lan/status": "会话状态", "/lan/heartbeat": "连接心跳", "/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
           "/lan/health": "健康检查", "/lan/app-status": "应用状态", "/lan/shell-check": "Shell 检查",
           "/lan/project-task": "项目任务", "/lan/test-window": "测试窗口"}
 RISK = {"执行命令", "项目任务", "文本输入", "快捷键", "鼠标点击", "修改建议", "文件修改", "权限变更", "文件重命名", "文件删除", "新建目录"}
@@ -75,6 +75,24 @@ class Journal:
     def snapshot(self):
         with self.lock:
             return [dict(row) for row in reversed(self.rows.values())]
+
+    def operations(self, session, request_id):
+        # Only the current session's authenticated remote requests are visible.
+        # Local approvals, other sessions, file names and command bodies stay local.
+        keys = ("id", "request_id", "kind", "state", "received", "elapsed_ms", "queue_ms")
+        result = []
+        with self.lock:
+            for row in reversed(self.rows.values()):
+                if not session or row["session"] != session or not row.get("authenticated"):
+                    continue
+                if row["kind"] == "查询操作记录":
+                    continue
+                if request_id and request_id != row["request_id"]:
+                    continue
+                result.append({key: row[key] for key in keys})
+                if len(result) == 50:
+                    break
+        return result
 
     def begin(self, pairing, source, kind="远程请求"):
         ident = secrets.token_hex(12)
