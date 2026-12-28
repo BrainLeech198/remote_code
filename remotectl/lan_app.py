@@ -1033,10 +1033,13 @@ def run_gui():
             close_window()
         root.destroy()
 
-    root.protocol("WM_DELETE_WINDOW", close)
+    from .local_controls import LocalControls
     local()
+    controls = LocalControls(root, lambda: page, close)
+    root.protocol("WM_DELETE_WINDOW", controls.close_window)
     try:
         root.mainloop()
     finally:
+        controls.close()
         journal.close()
     return 0

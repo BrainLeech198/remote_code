@@ -15,10 +15,11 @@ from .core import lan
 from .setup_help import open_setup_help
 from .task_view import TaskView
 from .preview import Preview
+from .local_controls import KEYS
 
 VIRTUAL = re.compile("vmware|virtual|hyper-v|vethernet|vpn|wsl|wireguard|tailscale|tap-|zerotier|虚拟", re.I)
 DEFAULTS = dict(theme="跟随系统", name="我的电脑", port=8765, nic="", heartbeat=3, timeout=4,
-                retry=True, rate=0, workers=2, recent=[], favorites=[])
+                shortcut="Ctrl+Alt+F10", notify=True, to_tray=False, retry=True, rate=0, workers=2, recent=[], favorites=[])
 
 
 def config_path():
@@ -43,6 +44,8 @@ def load_settings():
 
 
 def validate(values):
+    if values["shortcut"] not in KEYS:
+        raise ValueError()
     limits = dict(port=(0, 65535), heartbeat=(1, 60), timeout=(1, 60), workers=(1, 4), rate=(0, 1000000))
     for key, (low, high) in limits.items():
         if not low <= values[key] <= high:
@@ -110,6 +113,7 @@ def theme(root, choice):
 class Desk:
     def __init__(self, page):
         self.page = page
+        self.writer = ThreadPoolExecutor(max_workers=1)
         self.jobs = ThreadPoolExecutor(max_workers=2, thread_name_prefix="workspace")
         self.events = queue.SimpleQueue()
         self.report = {}
@@ -230,7 +234,8 @@ class Desk:
 
     def persist(self):
         prefs = self.page.prefs
-        self.submit(lambda: save_settings(prefs.copy()), lambda _: None)
+        future = self.writer.submit(save_settings, json.loads(json.dumps(prefs)))
+        future.add_done_callback(lambda f: self.events.put((f, lambda _: None)))
         self.show_recent()
 
     def remember(self, target):
@@ -339,26 +344,32 @@ class Desk:
         for i, (key, label) in enumerate((("theme", "主题"), ("name", "默认设备名称"),
                                         ("port", "默认共享端口 · 0 自动"), ("nic", "默认网卡名称"),
                                         ("heartbeat", "心跳间隔 · 1–60 秒"), ("timeout", "连接超时 · 1–60 秒"),
-                                        ("workers", "并发传输 · 1–4"), ("rate", "单文件限速 KiB/s · 0 不限"))):
+                                        ("workers", "并发传输 · 1–4"), ("rate", "单文件限速 KiB/s · 0 不限"),
+                                        ("shortcut", "停止共享快捷键"))):
             ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=5)
             var = self.fields[key] = tk.StringVar(value=page.prefs[key])
-            if key == "theme":
+            if key == "shortcut":
+                field = ttk.Combobox(form, textvariable=var, state="readonly", values=tuple(KEYS))
+            elif key == "theme":
                 field = ttk.Combobox(form, textvariable=var, state="readonly", values=("跟随系统","浅色","深色"))
             else:
                 field = ttk.Entry(form, textvariable=var)
             field.grid(row=i, column=1, sticky="ew", padx=8, pady=4)
-        self.retry = tk.BooleanVar(value=page.prefs["retry"])
-        ttk.Checkbutton(form, text="心跳中断后有限重连", variable=self.retry).grid(row=8, column=0, sticky="w")
-        ttk.Button(form, text="保存设置", command=self.save).grid(row=8, column=1, sticky="ew", pady=8)
+        self.flags = {}
+        for i, (key, label) in enumerate((("retry","心跳中断后有限重连"), ("notify","托盘状态通知"),
+                                          ("to_tray","关闭窗口时收至托盘")), 9):
+            flag = self.flags[key] = tk.BooleanVar(value=page.prefs[key])
+            ttk.Checkbutton(form, text=label, variable=flag).grid(row=i, column=0, sticky="w")
+        ttk.Button(form, text="保存设置", command=self.save).grid(row=11, column=1, sticky="ew", pady=8)
         ttk.Label(form, text="网络和传输偏好在下次进入工作台后生效。启动程序不会自动共享或授权。",
-                  wraplength=560).grid(row=9, column=0, columnspan=2, sticky="w")
+                  wraplength=560).grid(row=12, column=0, columnspan=2, sticky="w")
 
     def save(self):
         prefs = self.page.prefs.copy()
         try:
             for key, var in self.fields.items():
                 prefs[key] = type(DEFAULTS[key])(var.get().strip())
-            prefs["retry"] = self.retry.get()
+            prefs.update({key: flag.get() for key, flag in self.flags.items()})
             validate(prefs)
         except ValueError:
             return messagebox.showerror("设置", "请按标示范围填写，名称为 1–64 个可显示字符。")
@@ -381,6 +392,7 @@ class Desk:
 
     def close(self):
         self.page.frame.after_cancel(self.timer)
+        self.writer.shutdown(wait=False)
         self.jobs.shutdown(wait=False, cancel_futures=True)
 
 class Viewport(ttk.Frame):

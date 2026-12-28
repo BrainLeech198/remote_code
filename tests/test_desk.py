@@ -49,14 +49,38 @@ class DeskTests(unittest.TestCase):
             page.toggle_discovery()
             start.assert_called_once_with("192.168.0.3", "我的电脑", None, browse=True)
         self.assertIsNone(page.service.server)
-        for key in page.tabs.tabs():
-            page.desk.buttons[key].invoke()
-            root.update()
-            view = root.nametowidget(key)
-            self.assertEqual(page.tabs.select(), key)
-            self.assertGreaterEqual(view.winfo_width(), view.winfo_reqwidth(), key)
-            self.assertGreaterEqual(view.winfo_height(), view.winfo_reqheight(), key)
-            self.assertTrue(page.desk.buttons[key].winfo_ismapped(), key)
+        from remotectl.desk import theme
+        for dpi in (96, 120, 144):
+            root.tk.call("tk", "scaling", dpi / 72)
+            theme(root, "深色" if dpi == 120 else "浅色")
+            for w, h in ((1366,768), (1920,1080), (2560,1440)):
+                root.maxsize(w,h)
+                root.geometry(f"{w-40}x{h-95}+5000+5000")
+                root.update()
+                for key in page.tabs.tabs():
+                    page.desk.buttons[key].invoke()
+                    root.update()
+                    view = root.nametowidget(key)
+                    self.assertEqual(page.tabs.select(), key)
+                    self.assertGreaterEqual(view.winfo_width(), view.winfo_reqwidth(), key)
+                    self.assertGreaterEqual(view.winfo_height(), view.winfo_reqheight(), key)
+                    self.assertTrue(page.desk.buttons[key].winfo_ismapped(), key)
+                    self.assertGreater(page.desk.buttons[key].winfo_height(), 20)
+                    self.assertTrue(page.pause_button.winfo_ismapped())
+
+    def test_emergency_revokes_before_ui_event(self):
+        from remotectl.local_controls import LocalControls
+        from unittest.mock import Mock
+        import queue
+        controls = LocalControls.__new__(LocalControls)
+        page = Mock()
+        controls.page = lambda: page
+        controls.events = queue.SimpleQueue()
+        server = page.service.server
+        server.pairing.revoke.side_effect = lambda: self.assertTrue(controls.events.empty())
+        controls.emergency()
+        server.pairing.revoke.assert_called_once()
+        self.assertEqual(controls.events.get_nowait(), ("stop", server))
 
     @unittest.skipUnless(os.name=="nt","DPAPI")
     def test_diagnostics_discloses_route_only_locally(self):

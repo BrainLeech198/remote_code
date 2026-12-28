@@ -3,7 +3,7 @@ from pathlib import Path
 root = Path(SPECPATH).resolve().parents[1]
 a = Analysis([str(root / "packaging/lan/desktop_entry.py")],
              pathex=[str(root)], binaries=[], datas=[],
-             hiddenimports=["psutil._pswindows", "cryptography.hazmat.bindings._rust",
+             hiddenimports=["pystray._win32", "psutil._pswindows", "cryptography.hazmat.bindings._rust",
                             "zeroconf._utils.ipaddress"],
              excludes=["mcp", "remotectl.controller.mcp_server"])
 pyz = PYZ(a.pure)
