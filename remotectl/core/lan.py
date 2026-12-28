@@ -109,8 +109,11 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
                 raise
         if fingerprint(conn.sock.getpeercert(binary_form=True)) != fingerprint(der):
             raise ValueError("证书已变化，请重新核对")
-        body = json.dumps(payload or {}).encode("utf-8")
+        binary = path == "/lan/transfer"
+        body = payload if binary else json.dumps(payload or {}).encode("utf-8")
         headers = {"Content-Type": "application/json"}
+        if binary:
+            headers["Content-Type"] = "application/octet-stream"
         if token:
             headers["X-LAN-Session"] = token
         conn.request("POST", path, body, headers)
@@ -118,7 +121,13 @@ def request(ip, port, der, path, payload=None, token=None, timeout=5, deadline=N
         limit = (8 * 1024 * 1024 if path == "/lan/remote-control" else
                  (524288 if path == "/lan/test-window" else
                   (262144 if path == "/lan/file" else 65536)))
+        if binary:
+            limit = 1024 * 1024
         data = response.read(limit + 1)
+        if binary and response.status == 200:
+            if len(data) > limit or response.getheader("Content-Length") != str(len(data)):
+                raise ValueError("传输响应不完整")
+            return data
         if len(data) > limit:
             raise ValueError("响应超限")
         value = json.loads(data)

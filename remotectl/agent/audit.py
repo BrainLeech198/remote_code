@@ -33,6 +33,10 @@ def describe(path, data):
         action = data.get("action")
         if isinstance(action, str):
             kind = ACTIONS.get(action, kind)
+    if path == "/lan/transfer":
+        kind = {"info": "文件校验", "list": "目录浏览", "read": "文件下载",
+                "resume": "传输准备", "append": "文件上传", "commit": "文件修改",
+                "mkdir": "新建目录"}.get(data.get("action"), "文件请求")
     if path == "/lan/file":
         kind = "修改建议" if data else "文件读取"
     detail = ""
@@ -50,7 +54,7 @@ def describe(path, data):
     elif kind == "项目任务":
         detail = clean(data.get("name"))
     return dict(kind=kind, detail=detail,
-                path=clean(data.get("path")) if path == "/lan/project-read" else "",
+                path=clean(data.get("path")) if path in ("/lan/project-read", "/lan/transfer") else "",
                 cwd=clean(data.get("cwd")) if kind == "执行命令" else "")
 
 

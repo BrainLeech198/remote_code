@@ -18,6 +18,7 @@ from .agent.lan import Service, DURATIONS, CONTROL_ACTIONS
 from .control_bar import ControlBar
 from .audit_view import AuditView
 from .network_view import NetworkView
+from .file_view import FileView
 from .controller.lan import Controller
 from .core import lan, ports
 from .core.lan_discovery import Discovery
@@ -265,6 +266,7 @@ class LanPage:
                                           command=self.connect_selected)
         self.reconnect_codex.pack(side="left")
         ttk.Button(connections, text="断开会话", command=self.disconnect).pack(side="left", padx=4)
+        self.files = FileView(self)
         self.network = NetworkView(self.tabs, devices, self.sharing)
         self.refresh_nics()
         self.timer = self.frame.after(1000, self.tick)
@@ -807,6 +809,7 @@ class LanPage:
         if self.closing:
             return
         self.audit_view.refresh()
+        self.files.tick()
         selected = self.nic.current()
         locked = bool(self.service.server or self.discovery.zc)
         self.nic.configure(state="disabled" if locked else "readonly")
@@ -977,6 +980,8 @@ class LanPage:
                 pass
             return False
         self.closing = True
+        if hasattr(self, 'files'):
+            self.files.close()
         if hasattr(self, 'network'):
             self.network.stop()
         try:

@@ -14,7 +14,7 @@ from ..core.metrics import Metrics
 from .app_status import probe
 from .command_check import CHECKS, run_check
 from .project_readonly import ProjectReadError, ProjectReadOnly
-from . import remote_control, audit
+from . import remote_control, audit, transfer
 from concurrent.futures import Future, TimeoutError
 
 
@@ -30,6 +30,7 @@ class Pairing:
         self.audit_session = ""
         self.metrics = Metrics()
         self.pending = {}
+        self.folder = None
         self.shared_file = None
         self.diagnostic_app = None
         self.shell_checks = None
@@ -69,6 +70,7 @@ class Pairing:
                            (self.claim_deadline is not None and now >= self.claim_deadline)):
             self.event("授权过期", "会话已结束")
             self.stop_remote_control()
+            self.share_folder(None)
             if self.project_access is not None:
                 self.project_access._record("end", ".", "expired")
                 self.project_access_history = self.project_access.audit()
@@ -171,6 +173,18 @@ class Pairing:
             return (self.authorized(token) and not self.paused and self.remote_control
                     and isinstance(action, str) and action in self.actions)
 
+    def share_folder(self, folder):
+        with self.lock:
+            if folder and (not self.authorized(self.token) or self.claim_deadline):
+                raise ValueError("请先完成配对")
+            if self.folder:
+                self.folder.retire()
+                self.event("权限变更", "撤销文件目录授权")
+            self.folder = folder
+            if folder:
+                self.event("权限变更", "文件读写" if folder.writable else "文件只读",
+                           path=str(folder.project.root))
+
     def set_paused(self, paused):
         with self.lock:
             if not self.authorized(self.token) or self.claim_deadline is not None:
@@ -199,6 +213,7 @@ class Pairing:
                 self.event("断开会话", "撤销全部授权")
             self.active = False
             self.stop_remote_control()
+            self.share_folder(None)
             if self.project_access is not None:
                 self.project_access._record("end", ".", "session_revoked")
                 self.project_access_history = self.project_access.audit()
@@ -269,10 +284,19 @@ class Handler(BaseHTTPRequestHandler):
             limit = (262144 if self.path == "/lan/file" else
                      (4096 if self.path == "/lan/project-read" else
                       (131072 if self.path == "/lan/remote-control" else 2048)))
+            if self.path == "/lan/transfer":
+                limit = transfer.CHUNK + 8192
             if not 0 < size <= limit or self.headers.get("Transfer-Encoding"):
                 raise ValueError()
             body = self.rfile.read(size)
             self.received_bytes = len(body)
+            block = b""
+            if self.path == "/lan/transfer":
+                if len(body) != size:
+                    raise ValueError()
+                body, sep, block = body.partition(b"\n")
+                if not sep or len(body) > 8191 or len(block) > transfer.CHUNK:
+                    raise ValueError()
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError()
@@ -307,6 +331,19 @@ class Handler(BaseHTTPRequestHandler):
                 result = pairing.begin(name)
             elif self.path == "/lan/claim" and set(data) == {"id", "secret"}:
                 result = pairing.claim(data["id"], data["secret"])
+            elif self.path == "/lan/transfer":
+                token = self.headers.get("X-LAN-Session")
+                folder = pairing.folder
+
+                def guard():
+                    with pairing.lock:
+                        if not folder or not pairing.authorized(token) or pairing.folder is not folder:
+                            raise transfer.TransferError("unauthorized")
+                        if pairing.paused:
+                            raise transfer.TransferError("paused")
+
+                result = transfer.dispatch(folder, data, block, guard)
+                guard()
             elif self.path == "/lan/file":
                 with pairing.lock:
                     if not pairing.authorized(self.headers.get("X-LAN-Session")) or not pairing.shared_file:
@@ -445,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"protocol": 1, "metrics": metrics, "paused": pairing.paused, "permissions": {
                         "health": True, "desktop": bool(pairing.actions & {"click", "key", "type"}),
                         "shell": "exec" in pairing.actions, **{a: a in pairing.actions for a in CONTROL_ACTIONS},
+                        "file_read": pairing.folder is not None,
+                        "file_write": bool(pairing.folder and pairing.folder.writable),
                         "shared_file": pairing.shared_file is not None,
                         "project_read": pairing.project_access is not None and not pairing.project_access.paused,
                         "project_task": pairing.project_task is not None, "shell_checks": pairing.shell_checks is not None,
@@ -509,7 +548,10 @@ class Handler(BaseHTTPRequestHandler):
                 code = aliases.get(message, message)
                 if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (2, 3):
                     code = "not_found"
-            if code not in {"paused", "out_of_scope", "invalid_path", "secure_open_unavailable",
+            if isinstance(exc, OSError) and (exc.errno == 28 or getattr(exc, "winerror", None) == 112):
+                code = "disk_space_insufficient"
+            if code not in {"grant_changed", "disk_space_insufficient", "checksum_mismatch", "invalid_offset", "conflict",
+                            "short_write", "cancelled", "invalid_size", "invalid_hash", "invalid_chunk", "paused", "out_of_scope", "invalid_path", "secure_open_unavailable",
                                 "binary_file", "not_utf8_text", "directory_too_large", "expired",
                                 "unauthorized", "not_found", "bad_request", "unsupported",
                                 "execution_failed", "capture_failed", "action_failed",
@@ -520,7 +562,11 @@ class Handler(BaseHTTPRequestHandler):
         unknown = False
         try:
             if project_grant is None:
-                raw = json.dumps(result).encode()
+                if isinstance(result, bytes):
+                    raw = result
+                    result = {"ok": True}
+                else:
+                    raw = json.dumps(result).encode()
                 if self.path == "/lan/remote-control" and len(raw) > 8 * 1024 * 1024:
                     raw = json.dumps({"error_code": "response_too_large"}).encode()
                     status = 413

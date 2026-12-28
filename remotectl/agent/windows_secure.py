@@ -145,8 +145,11 @@ class HandleChain:
         self.handles.clear()
 
 
-def _open_relative(parent, name, directory):
+def _open_relative(parent, name, directory, *, access_extra=0, disposition=FILE_OPEN,
+                   share=FILE_SHARE_READ_WRITE):
     kernel32, ntdll = _api()
+    if not name or name in (".", "..") or any(c in name for c in "/\\:\x00"):
+        raise ValueError("invalid_path")
     name_buffer = ctypes.create_unicode_buffer(name)
     name_bytes = len(name.encode("utf-16-le"))
     unicode_name = UNICODE_STRING(name_bytes, name_bytes + 2, ctypes.cast(name_buffer, wintypes.LPWSTR))
@@ -155,10 +158,11 @@ def _open_relative(parent, name, directory):
     iosb = IO_STATUS_BLOCK()
     output = wintypes.HANDLE()
     access = FILE_READ_ATTRIBUTES | SYNCHRONIZE | (FILE_LIST_DIRECTORY if directory else FILE_READ_DATA)
+    access |= access_extra
     options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | (
         FILE_DIRECTORY_FILE if directory else FILE_NON_DIRECTORY_FILE)
     status = ntdll.NtCreateFile(ctypes.byref(output), access, ctypes.byref(attributes),
-                                ctypes.byref(iosb), None, 0, FILE_SHARE_READ_WRITE, FILE_OPEN,
+                                ctypes.byref(iosb), None, 0, share, disposition,
                                 options, None, 0)
     if status & 0x80000000:
         _raise_status(ntdll, status, "NtCreateFile")
