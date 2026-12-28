@@ -13,13 +13,15 @@ from ..core import lan
 from .app_status import probe
 from .command_check import CHECKS, run_check
 from .project_readonly import ProjectReadError, ProjectReadOnly
-from . import remote_control
+from . import remote_control, audit
 from concurrent.futures import Future, TimeoutError
 
 
 class Pairing:
     def __init__(self):
         self.lock = threading.RLock()
+        self.journal = audit.Journal()
+        self.audit_session = ""
         self.pending = {}
         self.shared_file = None
         self.diagnostic_app = None
@@ -42,6 +44,11 @@ class Pairing:
         self.active = True
         self.attempts = []
 
+    def event(self, kind, detail, state="成功", path=""):
+        ident = self.journal.begin(self, "本机", kind)
+        self.journal.change(ident, state, detail=audit.clean(detail), path=audit.clean(path),
+                            finished=time.time())
+
     def _prune(self):
         now = time.time()
         self.pending = {k: v for k, v in self.pending.items() if v["expires"] > now}
@@ -51,6 +58,7 @@ class Pairing:
         now = time.time()
         if self.token and (now >= self.expires or
                            (self.claim_deadline is not None and now >= self.claim_deadline)):
+            self.event("授权过期", "会话已结束")
             self.stop_remote_control()
             if self.project_access is not None:
                 self.project_access._record("end", ".", "expired")
@@ -98,6 +106,7 @@ class Pairing:
                 raise ValueError("远程操作授权无效")
             item["state"] = "approved" if allow else "rejected"
             if allow:
+                self.audit_session = secrets.token_hex(8)
                 self.partner_name = item.get("display_name") or "未提供名称"
                 self.token = secrets.token_urlsafe(32)
                 self.expires = min(time.time() + 3600, self.expires or float("inf"))
@@ -108,6 +117,9 @@ class Pairing:
                 for key, other in self.pending.items():
                     if key != ident:
                         other["state"] = "rejected"
+
+            self.event("权限变更", ("连续远程操作" if remote_control else "仅状态") if allow else "拒绝配对",
+                       "成功" if allow else "已拒绝")
 
     def claim(self, ident, secret):
         with self.lock:
@@ -135,6 +147,8 @@ class Pairing:
 
     def revoke(self):
         with self.lock:
+            if self.active:
+                self.event("断开会话", "撤销全部授权")
             self.active = False
             self.stop_remote_control()
             if self.project_access is not None:
@@ -156,6 +170,8 @@ class Pairing:
     def stop_remote_control(self):
         """Revoke desktop tools immediately while keeping the health session alive."""
         with self.lock:
+            if self.remote_control:
+                self.event("权限变更", "停止远程操作")
             self.remote_control = False
             self.screen_frame = None
             for process in tuple(self.active_commands):
@@ -184,6 +200,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        pairing = self.server.pairing
+        journal = pairing.journal
+        ticket = journal.begin(pairing, self.client_address[0])
+        self.received_bytes = 0
+        try:
+            self.dispatch(pairing, journal, ticket)
+        except Exception:
+            journal.finish(ticket, 500, {}, 0, self.received_bytes, unknown=True)
+            raise
+
+    def dispatch(self, pairing, journal, ticket):
         project_grant = None
         project_status_request = False
         project_event_count = 0
@@ -194,10 +221,28 @@ class Handler(BaseHTTPRequestHandler):
                       (131072 if self.path == "/lan/remote-control" else 2048)))
             if not 0 < size <= limit or self.headers.get("Transfer-Encoding"):
                 raise ValueError()
-            data = json.loads(self.rfile.read(size))
+            body = self.rfile.read(size)
+            self.received_bytes = len(body)
+            data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError()
-            pairing = self.server.pairing
+            details = audit.describe(self.path, data)
+            journal.change(ticket, "权限检查", kind=details["kind"])
+            # Keep route-specific expiry and denial responses. Only accept
+            # descriptive metadata from the authenticated session.
+            with pairing.lock:
+                supplied = self.headers.get("X-LAN-Session", "")
+                if (pairing.token and time.time() < pairing.expires and supplied.isascii()
+                        and hmac.compare_digest(pairing.token, supplied)):
+                    if self.path == "/lan/file" and pairing.shared_file:
+                        details["path"] = audit.clean(str(pairing.shared_file.path))
+                    if self.path == "/lan/project-task" and data and pairing.project_task:
+                        details.update(detail=audit.clean(pairing.project_task.command, 8192),
+                                       cwd=audit.clean(str(pairing.project_task.directory)))
+                else:
+                    details = {"kind": details["kind"]}
+            journal.change(ticket, "等待执行", **details)
+            journal.change(ticket, "正在执行")
             if self.path == "/lan/pair" and (not data or set(data) == {"display_name"}):
                 name = data.get("display_name")
                 if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= 64
@@ -383,6 +428,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "frame_expired", "busy"}:
                     code = "request_rejected"
             status, result = 403, {"error_code": code}
+        sent = 0
+        unknown = False
         try:
             if project_grant is None:
                 raw = json.dumps(result).encode()
@@ -410,8 +457,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+            sent = len(raw)
         except OSError:
-            pass
+            unknown = True
+        journal.finish(ticket, status, result, sent, self.received_bytes, unknown)
 
 
 class Server(ThreadingHTTPServer):
@@ -476,6 +525,7 @@ class Server(ThreadingHTTPServer):
 
 class Service:
     def __init__(self):
+        self.journal = audit.Journal()
         self.server = None
         self.thread = None
         self.der = None
@@ -489,6 +539,7 @@ class Service:
             raise ValueError("网卡地址已变化，请重新选择")
         der, key = lan.certificate(ip)
         server = Server((ip, int(port)), lan.server_context(der, key))
+        server.pairing.journal = self.journal
         self.server, self.der, self.binding = server, der, (interface, ip)
         self.thread = threading.Thread(target=server.serve_forever, daemon=True)
         self.thread.start()

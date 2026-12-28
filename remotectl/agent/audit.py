@@ -1,0 +1,119 @@
+"""Local LAN audit. Never serialize arbitrary request or response objects."""
+from collections import OrderedDict
+import re
+import secrets
+import threading
+import time
+
+SENSITIVE = re.compile(
+    r"(?i)pass(?:word|wd|phrase)?|pwd|secret|token|credential|api[-_ ]?key|"
+    r"authorization|bearer|cookie|private[-_ ]?key|access[-_ ]?key|"
+    r"密码|密钥|口令|令牌|://[^/\s]+@|\b(?:sk|ghp|github_pat|AKIA)[-_a-zA-Z0-9]{8,}")
+BLOB = re.compile(r"[A-Za-z0-9+/_=-]{64,}")
+ACTIONS = {"exec": "执行命令", "type": "文本输入", "key": "快捷键", "screen": "屏幕截图",
+           "click": "鼠标点击", "read": "文件读取", "list": "目录浏览", "info": "项目状态",
+           "audit": "项目审计", "app_status": "应用状态", "shell_check": "Shell 检查"}
+ROUTES = {"/lan/pair": "权限申请", "/lan/claim": "领取会话", "/lan/revoke": "断开会话",
+          "/lan/health": "健康检查", "/lan/app-status": "应用状态", "/lan/shell-check": "Shell 检查",
+          "/lan/project-task": "项目任务", "/lan/test-window": "测试窗口"}
+RISK = {"执行命令", "项目任务", "文本输入", "快捷键", "鼠标点击", "修改建议", "文件修改", "权限变更"}
+
+
+def clean(value, limit=512):
+    if not isinstance(value, str):
+        return ""
+    if SENSITIVE.search(value):
+        return "〔敏感信息已隐藏〕"
+    return BLOB.sub("〔长编码已折叠〕", value)[:limit].encode("utf8", "replace").decode()
+
+
+def describe(path, data):
+    kind = ROUTES.get(path, "其他请求")
+    if path in ("/lan/remote-control", "/lan/project-read", "/lan/test-window"):
+        action = data.get("action")
+        if isinstance(action, str):
+            kind = ACTIONS.get(action, kind)
+    if path == "/lan/file":
+        kind = "修改建议" if data else "文件读取"
+    detail = ""
+    if kind == "文本输入" and isinstance(data.get("text"), str):
+        detail = f"{len(data['text'])} 个字符"
+    elif kind == "执行命令":
+        detail = clean(data.get("command"), 32768)
+    elif kind == "鼠标点击":
+        detail = str(tuple(data.get(k) for k in ("x", "y") if type(data.get(k)) is int))
+    elif kind == "快捷键":
+        keys = data.get("keys")
+        if isinstance(keys, str) and re.fullmatch(
+                r"(?i)(?:(?:ctrl|alt|shift|win)\+)+(?:[a-z0-9]|F[1-9][0-2]?)|ENTER|ESC|TAB|SPACE", keys):
+            detail = keys
+    elif kind == "项目任务":
+        detail = clean(data.get("name"))
+    return dict(kind=kind, detail=detail,
+                path=clean(data.get("path")) if path == "/lan/project-read" else "",
+                cwd=clean(data.get("cwd")) if kind == "执行命令" else "")
+
+
+class Journal:
+    def __init__(self, capacity=2000):
+        self.lock = threading.Lock()
+        self.rows = OrderedDict()
+        self.capacity = capacity
+        self.revision = 0
+        self.evicted = 0
+
+    def snapshot(self):
+        with self.lock:
+            return [dict(row) for row in reversed(self.rows.values())]
+
+    def begin(self, pairing, source, kind="远程请求"):
+        ident = secrets.token_hex(12)
+        row = dict(id=ident, request_id=ident, session=pairing.audit_session,
+                   device=clean(pairing.partner_name), source=source, kind=kind,
+                   received=time.time(), state="已接收", detail="", path="", cwd="",
+                   started=None, finished=None, elapsed_ms=None, queue_ms=None,
+                   retry=None, cancelled=False, history=["已接收"])
+        with self.lock:
+            self.rows[ident] = row
+            if len(self.rows) > self.capacity:
+                self.rows.popitem(last=False)
+                self.evicted += 1
+            self.revision += 1
+        return ident
+
+    def change(self, ident, state, **fields):
+        with self.lock:
+            row = self.rows.get(ident)
+            if row is None:
+                return
+            row.update(fields, state=state, history=row["history"] + [state])
+            if state == "正在执行":
+                row["started"] = time.time()
+                row["queue_ms"] = round(1000 * (row["started"] - row["received"]), 2)
+            self.revision += 1
+
+    def finish(self, ident, status, result, sent, received, unknown=False):
+        code = result.get("exit_code")
+        state = result.get("state")
+        if unknown:
+            verdict = "结果未知"
+        elif result.get("timed_out") or state == "timeout":
+            verdict = "超时"
+        elif status == 403 and result.get("error_code") not in (
+                "execution_failed", "capture_failed", "action_failed", "not_found"):
+            verdict = "已拒绝"
+        elif status != 200 or code or state in ("failed", "error", "busy", "unavailable") or result.get("ok") is False:
+            verdict = "失败"
+        elif state == "rejected":
+            verdict = "已拒绝"
+        else:
+            verdict = "成功"
+        now = time.time()
+        with self.lock:
+            row = self.rows.get(ident)
+            if not row:
+                return
+            elapsed = round(1000 * (now - row["started"]), 2) if row["started"] else None
+        self.change(ident, verdict, finished=now, elapsed_ms=elapsed, sent=sent, received_bytes=received,
+                    exit_code=code, error=clean(result.get("error_code")),
+                    stdout_chars=len(result.get("stdout") or ""), stderr_chars=len(result.get("stderr") or ""))

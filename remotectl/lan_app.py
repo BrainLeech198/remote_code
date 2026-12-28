@@ -16,6 +16,7 @@ from pathlib import Path
 from .agent.test_window import render, screenshot, WIDTH, HEIGHT
 
 from .agent.lan import Service
+from .audit_view import AuditView
 from .controller.lan import Controller
 from .core import lan
 from .core.lan_discovery import Discovery
@@ -98,9 +99,11 @@ class PairDialog:
 
 
 class LanPage:
-    def __init__(self, parent):
+    def __init__(self, parent, journal=None):
         self.frame = ttk.Frame(parent, padding=14)
         self.service = Service()
+        if journal is not None:
+            self.service.journal = journal
         self.discovery = Discovery()
         self.ip = tk.StringVar()
         self.name = tk.StringVar(value="我的电脑")
@@ -184,6 +187,7 @@ class LanPage:
         ttk.Label(self.sharing, text="本机证书指纹").pack(anchor="w")
         self.fingerprint = tk.StringVar(value="共享启动后显示")
         ttk.Label(self.sharing, textvariable=self.fingerprint, wraplength=540).pack(anchor="w")
+        self.audit_view = AuditView(self.tabs, self.sharing, self.service.journal)
         approvals = ttk.Frame(tools)
         approvals.pack(fill="x")
         ttk.Button(approvals, text="分享单个文件", command=self.share_file).pack(side="left", padx=6)
@@ -496,8 +500,10 @@ class LanPage:
                         raise ValueError()
                     if apply:
                         shared.apply()
+                        pairing.event("文件修改", "本机已批准", path=str(shared.path))
                     else:
                         shared.pending = None
+                        pairing.event("文件修改", "本机拒绝", "已拒绝", str(shared.path))
             except (OSError, ValueError):
                 messagebox.showerror("无法处理", "请检查授权和文件变化，必要时重新分享。")
 
@@ -744,6 +750,7 @@ class LanPage:
     def tick(self):
         if self.closing:
             return
+        self.audit_view.refresh()
         selected = self.nic.current()
         locked = bool(self.service.server or self.discovery.zc)
         self.nic.configure(state="disabled" if locked else "readonly")
@@ -922,7 +929,9 @@ class LanPage:
 
 
 def run_gui():
+    from .agent.audit_store import DesktopJournal
     root = tk.Tk()
+    journal = DesktopJournal(Path.home() / ".remotectl" / "audit" / "events.db")
     root.title("Remote Code")
     root.geometry("720x800")
     root.minsize(650, 680)
@@ -952,7 +961,7 @@ def run_gui():
         for child in container.winfo_children():
             child.destroy()
         ttk.Button(container, text="返回首页并停止共享", command=home).pack(anchor="w")
-        page = LanPage(container)
+        page = LanPage(container, journal)
         page.frame.pack(fill="both", expand=True)
 
     def cross():
@@ -995,5 +1004,8 @@ def run_gui():
 
     root.protocol("WM_DELETE_WINDOW", close)
     home()
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        journal.close()
     return 0
