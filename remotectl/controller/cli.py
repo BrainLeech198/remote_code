@@ -228,7 +228,9 @@ def _mcp_handler(args):
         return 1
 
     try:
-        if getattr(args, "lan", False):
+        if getattr(args, "sessions", False):
+            run_mcp(None, True)
+        elif getattr(args, "lan", False):
             run_mcp(args.profile, True)
         else:
             run_mcp(args.profile)
@@ -240,7 +242,9 @@ def _mcp_handler(args):
 def register_controller(subparsers, common):
     mcp_parser = subparsers.add_parser(
         "mcp", allow_abbrev=False, help="Start the controller MCP server over stdio")
-    mcp_parser.add_argument("--profile", required=True, action=_McpProfile,
+    target = mcp_parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--sessions", action="store_true", help="Use explicitly enrolled LAN sessions")
+    target.add_argument("--profile", action=_McpProfile,
                             help="Fixed profile name")
     mcp_parser.add_argument("--lan", action="store_true", help="Use an explicit temporary LAN session")
     mcp_parser.set_defaults(func=_mcp_handler)

@@ -18,8 +18,8 @@ def open_setup_help(parent):
         "1. B 端打开「局域网」，选择 WLAN，勾选发现并启动共享。\n"
         "2. A 在「连接设备」页请求连接，找不到时可用「手动地址」。\n"
         "3. 双方核对完整指纹和六位码，B 在「共享与授权」选中请求并选择权限。\n"
-        "4. A 配对成功后点「接入 Codex」，软件自动使用本次会话。\n"
-        "5. 在 A 重新打开 Codex 对话。下方输入框为手动排障备用。\n"
+        "4. A 配对成功后点「接入 Codex」，允许 Codex 查询本次会话。\n"
+        "5. 首次配置或升级后重新加载 MCP。下方为手动排障备用。\n"
         "6. 要运行项目命令，B 在「开发工具」点「登记项目任务」并核对命令。\n"
         "7. 完成后，B 点「停止共享」。"
     )
@@ -59,7 +59,7 @@ def open_setup_help(parent):
     actions.pack(fill="x")
     ttk.Button(actions, text="配置 Codex / 复制命令", command=copy_command).pack(side="left")
     ttk.Button(actions, text="复制 AI 提示词", command=lambda: copy(
-        "请使用已配置的 Remote Code MCP。先调用 remote_health 确认目标。"
+        "请使用已配置的 Remote Code MCP。动态模式先用 remote_list_sessions，核对地址和指纹后按 session_id 调用 remote_health。禁止自行切换设备。"
         "执行项目任务前，调用 remote_project_task 取得 B 端已登记的任务名，再调用 "
         "remote_run_project_task。报告输出、退出码及是否截断。"
         "如果工具缺失，请提示我检查 Codex MCP 配置并重新打开会话。"

@@ -259,3 +259,16 @@ python -m remotectl tools --format schema --raw
 - 临时隧道 URL 重启即变；agent 应把 URL 变化视为会话失效，提示用户更新。
 - 截图可能漏掉 GPU 合成的 WebGL 画布；不要仅凭截图判断页面是否渲染。
 - 跨平台语义差异通过 `capabilities` 与 `unsupported` 表达，agent 不应假定所有动作在所有平台存在。
+
+## LAN 动态入口
+
+桌面程序「接入 Codex」配置 `RemoteCode-MCP.exe --sessions`，源码入口使用 `python -m remotectl mcp --lan --sessions`。保留原 `--profile NAME` 固定入口及原参数。动态入口下所有实际目标操作都必须额外传入 `session_id`，拒绝使用无目标请求。编号绑定本机受保护的记录版本，重写同名记录后需重新确认。临时证书指纹仅标识本次共享，不能证明跨重启的永久设备身份。
+
+| 工具 | 用途 |
+| --- | --- |
+| remote_list_devices、remote_list_sessions | 只列出本用户明确接入且本地未过期的会话。online 为空表示尚未验证 |
+| remote_connection_status、remote_get_permissions | 对指定会话进行有证书校验的查询，返回实际权限和剩余时间 |
+| remote_connection_metrics | 读取被控端应用正文流量、延迟及活动请求数，速率单位 B/s，延迟单位 ms |
+| remote_reconnect、remote_diagnostics | 用原证书重新发起一次只读状态查询，不重放操作 |
+
+状态查询要求对端支持 LAN 状态协议 1。旧端拒绝时先核对版本，固定入口可继续用 remote_health。会话列表可能包含被控端已撤销但本机尚未删除的会话，必须检查状态才能认定在线。服务端仍会逐次检查实际授权。

@@ -9,25 +9,26 @@ import tempfile
 import tomllib
 from tkinter import messagebox
 
-from .core.lan import load_record
+from .core import mcp_sessions
 
 _START = "# BEGIN Remote Code managed MCP"
 _END = "# END Remote Code managed MCP"
 
 
-def mcp_command(profile):
+def mcp_command(profile=None):
     """Resolve the paired MCP launch command without relying on Codex's working directory."""
+    target = ["--sessions"] if profile is None else ["--profile", profile]
     python = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
         executable = python.parent.parent / "RemoteCode-MCP" / "RemoteCode-MCP.exe"
         if not executable.is_file():
             raise ValueError("找不到安装包中的 MCP 程序")
-        return executable, ["--profile", profile], None
+        return executable, target, None
     from importlib.util import find_spec
     if find_spec("mcp") is None:
         raise ValueError("当前 Python 环境缺少 MCP，请安装 requirements-mcp.txt")
     root = Path(__file__).resolve().parents[1]
-    return python, ["-m", "remotectl", "mcp", "--lan", "--profile", profile], root
+    return python, ["-m", "remotectl", "mcp", "--lan", *target], root
 
 
 def write_config(path, executable, profile, *, args=None, cwd=None):
@@ -56,6 +57,8 @@ def write_config(path, executable, profile, *, args=None, cwd=None):
              + (f"cwd = {json.dumps(str(cwd), ensure_ascii=False)}\n" if cwd else "")
              + _END + "\n")
     updated = pattern.sub(lambda _: block, normalized) if matches else normalized.rstrip() + "\n\n" + block
+    if updated == normalized:
+        return
     tomllib.loads(updated)
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -72,13 +75,15 @@ def write_config(path, executable, profile, *, args=None, cwd=None):
 def connect_codex(parent, profile):
     config_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
-        load_record(profile)
-        executable, args, cwd = mcp_command(profile)
-        if not messagebox.askyesno("接入 Codex", "将这个已配对的目标设为 Codex 的 Remote Code 连接？",
+        ref, record = mcp_sessions.bind(profile)
+        executable, args, cwd = mcp_command()
+        target = f"{record['ip']}:{record['port']} · {profile}"
+        if not messagebox.askyesno("接入 Codex", f"允许 Codex 使用 {target}？\n其他已接入的有效会话仍可通过各自编号访问。",
                                    parent=parent):
             return
         write_config(config_dir / "config.toml", executable, profile, args=args, cwd=cwd)
+        mcp_sessions.enroll(ref)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         messagebox.showerror("接入 Codex", str(exc), parent=parent)
     else:
-        messagebox.showinfo("接入 Codex", "配置已保存。重新打开 Codex 后即可使用 Remote Code。", parent=parent)
+        messagebox.showinfo("接入 Codex", "已接入。请调用 remote_list_sessions 确认目标。首次接入或从固定会话升级时，请重新加载 MCP 或重启 Codex。", parent=parent)

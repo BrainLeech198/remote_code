@@ -8,10 +8,13 @@ from remotectl.controller.mcp_server.server import run_mcp
 
 def main():
     parser = argparse.ArgumentParser(description="Remote Code LAN MCP server")
-    parser.add_argument("--profile", required=True, help="LAN session name saved by the desktop app")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--sessions", action="store_true")
+    target.add_argument("--profile", help="LAN session name saved by the desktop app")
     args = parser.parse_args()
     try:
-        record_path(args.profile)
+        if not args.sessions:
+            record_path(args.profile)
     except ValueError as error:
         parser.error(str(error))
     run_mcp(args.profile, lan_mode=True)

@@ -390,6 +390,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not pairing.authorized(token) or pairing.diagnostic_app is not app:
                         raise ValueError()
                     result = {"name": app[0], "state": state}
+            elif self.path == "/lan/status" and not data:
+                with pairing.lock:
+                    if not pairing.authorized(self.headers.get("X-LAN-Session")) or not self.metrics:
+                        raise remote_control.RemoteControlError("unauthorized")
+                    metrics = self.metrics.snapshot()
+                    metrics["active"] -= 1
+                    metrics.pop("peer")
+                    result = {"protocol": 1, "metrics": metrics, "permissions": {
+                        "health": True, "desktop": pairing.remote_control, "shell": pairing.remote_control,
+                        "shared_file": pairing.shared_file is not None,
+                        "project_read": pairing.project_access is not None and not pairing.project_access.paused,
+                        "project_task": pairing.project_task is not None, "shell_checks": pairing.shell_checks is not None,
+                        "app_status": pairing.diagnostic_app is not None, "test_window": pairing.test_window is not None}}
             elif self.path == "/lan/heartbeat" and set(data) == {"previous_ms"}:
                 previous = data["previous_ms"]
                 if previous is not None and (type(previous) not in (int, float) or not 0 <= previous <= 60000):

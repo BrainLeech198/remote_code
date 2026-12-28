@@ -185,7 +185,11 @@ def save_record(name, record):
 
 
 def load_record(name):
-    record = json.loads(protect(record_path(name).read_bytes(), decrypt=True))
+    encrypted = record_path(name).read_bytes()
+    expected = getattr(name, "session_id", None)
+    if expected is not None and hashlib.sha256(encrypted).hexdigest() != expected:
+        raise ValueError("会话已变化，请重新选择目标")
+    record = json.loads(protect(encrypted, decrypt=True))
     private_ip(record["ip"])
     if record["expires"] <= time.time():
         raise ValueError("LAN 会话已过期")
