@@ -23,6 +23,15 @@ class AuditTests(unittest.TestCase):
             self.assertNotIn("canary", str(describe("/lan/remote-control", payload)))
         self.assertNotIn("canary", str(describe("/lan/file", {"text": "canary"})))
 
+    def test_display_summary_and_details(self):
+        from remotectl.audit_view import describe_row, summary_text
+        row = describe("/lan/remote-control", {"action":"exec", "command":"echo token=canary"})
+        row.update(state="成功", exit_code=0, history=["已接收","成功"])
+        self.assertNotIn("canary", summary_text(row) + describe_row(row))
+        self.assertIn("退出码  0", describe_row(row))
+        self.assertIn("已接收 → 成功", describe_row(row))
+        self.assertEqual(summary_text({"path":"demo.txt"}), "demo.txt")
+
     def test_groups_filters_retention(self):
         pairing = Pairing()
         journal = Journal(4)

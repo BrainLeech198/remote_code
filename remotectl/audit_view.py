@@ -38,6 +38,36 @@ def grouped(rows):
     return list(buckets.values())
 
 
+def summary_text(row):
+    text = row.get("path") or row.get("detail") or row.get("error") or ""
+    return " ".join(text.split())[:120]
+
+
+def describe_row(row):
+    fields = [
+        ("操作", "kind"), ("状态", "state"), ("操作编号", "id"), ("请求编号", "request_id"),
+        ("会话", "session"), ("设备", "device"), ("来源", "source"),
+        ("收到", "received"), ("开始", "started"), ("完成", "finished"),
+        ("排队 ms", "queue_ms"), ("执行 ms", "elapsed_ms"), ("工作目录", "cwd"),
+        ("文件", "path"), ("内容", "detail"), ("退出码", "exit_code"),
+        ("标准输出字符数", "stdout_chars"), ("错误输出字符数", "stderr_chars"),
+        ("错误", "error"), ("发送字节", "sent"), ("接收字节", "received_bytes"),
+        ("重试", "retry"), ("取消", "cancelled"), ("过程", "history")]
+    lines = []
+    for label, key in fields:
+        value = row.get(key)
+        if value is None or value == "":
+            continue
+        if key in ("received", "started", "finished"):
+            value = datetime.fromtimestamp(value).isoformat(" ", timespec="milliseconds")
+        elif isinstance(value, bool):
+            value = "是" if value else "否"
+        elif key == "history":
+            value = " → ".join(value)
+        lines.append(f"{label}  {value}")
+    return "\n".join(lines)
+
+
 def stamp(seconds):
     return datetime.fromtimestamp(seconds).strftime("%H:%M:%S")
 
@@ -47,6 +77,8 @@ class AuditView:
         self.journal = journal
         self.version = None
         self.groups = {}
+        self.rendered = {}
+        self.shown = None
         page = ttk.Frame(tabs, padding=8)
         tabs.add(page, text="操作记录")
         self.summary = tk.StringVar(value="实时操作记录 · 暂无请求")
@@ -76,10 +108,10 @@ class AuditView:
         pane.pack(fill="both", expand=True)
         left = ttk.Frame(pane)
         pane.add(left, weight=3)
-        self.table = ttk.Treeview(left, columns=("time", "kind", "state", "ms"),
+        self.table = ttk.Treeview(left, columns=("time", "kind", "content", "state", "ms"),
                                   show="headings", selectmode="browse", height=7)
-        for col, label, width in zip(self.table["columns"], ("时间", "操作", "状态", "耗时 ms"),
-                                     (76, 126, 76, 68)):
+        for col, label, width in zip(self.table["columns"], ("时间", "操作", "内容", "状态", "耗时 ms"),
+                                     (76, 118, 190, 78, 76)):
             self.table.heading(col, text=label)
             self.table.column(col, width=width, minwidth=52)
         scroll = ttk.Scrollbar(left, command=self.table.yview)
@@ -98,10 +130,13 @@ class AuditView:
     def show(self, event=None):
         ids = self.table.selection()
         group = self.groups.get(ids[0], []) if ids else []
+        if self.shown == group:
+            return
+        self.shown = group
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
         for row in group:
-            self.detail.insert("end", json.dumps(row, ensure_ascii=False, indent=2) + "\n")
+            self.detail.insert("end", describe_row(row) + "\n\n")
         self.detail.configure(state="disabled")
 
     def refresh(self):
@@ -116,6 +151,8 @@ class AuditView:
             latest = next((r for r in rows if r["finished"] is None), rows[0])
             self.summary.set(f"实时操作记录  ·  {stamp(latest['received'])}  {latest['kind']}  "
                              f"{latest['state']}    查看详情 ›")
+        else:
+            self.summary.set("实时操作记录 · 暂无请求")
         if self.pause.get():
             return
         self.rows = list(select(rows, version[1], version[2], time.time() - minutes * 60 if minutes else 0))
@@ -126,15 +163,19 @@ class AuditView:
         for key in self.table.get_children():
             if key not in self.groups:
                 self.table.delete(key)
+                self.rendered.pop(key, None)
         for index, (key, group) in enumerate(self.groups.items()):
             row = group[0]
             kind = row["kind"] + (f" ×{len(group)}" if len(group) > 1 else "")
             ms = row["elapsed_ms"]
-            values = (stamp(row["received"]), kind, row["state"], "—" if ms is None else ms)
-            if self.table.exists(key):
+            values = (stamp(row["received"]), kind, summary_text(row), row["state"], "—" if ms is None else ms)
+            if self.rendered.get(key) == values:
+                continue
+            if key in self.rendered:
                 self.table.item(key, values=values)
             else:
                 self.table.insert("", index, iid=key, values=values)
+            self.rendered[key] = values
         self.show()
 
     def retention(self):
@@ -164,6 +205,12 @@ class AuditView:
                 win.destroy()
 
         ttk.Button(win, text="保存并按上限清理", command=save).pack(pady=8)
+        def open_directory():
+            import os
+            if journal.path.parent.is_dir():
+                os.startfile(str(journal.path.parent))
+
+        ttk.Button(win, text="打开日志目录", command=open_directory).pack(pady=4)
         ttk.Button(win, text="清除历史记录", command=clear).pack(pady=4)
 
     def preview(self):
