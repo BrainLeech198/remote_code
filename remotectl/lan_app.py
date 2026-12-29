@@ -971,7 +971,9 @@ class LanPage:
 
 def run_gui():
     from .agent.audit_store import DesktopJournal
+    from .branding import set_window_icon
     root = tk.Tk()
+    set_window_icon(root)
     journal = DesktopJournal(Path.home() / ".remotectl" / "audit" / "events.db")
     root.title("Remote Code")
     theme(root, load_settings()["theme"])
@@ -1018,8 +1020,9 @@ def run_gui():
         window = tk.Toplevel(root)
         app = AgentGUI(window)
         def close_window():
+            if app.on_close() is False:
+                return False
             windows.pop(window, None)
-            app.on_close()
         windows[window] = close_window
         window.protocol("WM_DELETE_WINDOW", close_window)
 
@@ -1035,10 +1038,11 @@ def run_gui():
         window.protocol("WM_DELETE_WINDOW", close_window)
 
     def close():
+        for close_window in list(windows.values()):
+            if close_window() is False:
+                return
         if page and not page.close():
             return
-        for close_window in list(windows.values()):
-            close_window()
         root.destroy()
 
     from .local_controls import LocalControls

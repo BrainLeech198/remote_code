@@ -94,7 +94,9 @@ def run_gui():
     import tkinter as tk
     from tkinter import ttk, messagebox
 
+    from ..branding import set_window_icon
     root = tk.Tk()
+    set_window_icon(root)
     root.title("RemoteCtl 手动局域网连接")
     controller = Controller()
     frame = ttk.Frame(root, padding=16)

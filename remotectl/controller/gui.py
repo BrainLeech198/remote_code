@@ -238,7 +238,9 @@ class ControllerGUI:
 
 
 def run_controller_gui(args):
+    from ..branding import set_window_icon
     root = tk.Tk()
+    set_window_icon(root)
     app = ControllerGUI(root)
     root.protocol("WM_DELETE_WINDOW", lambda: (app.close(), root.destroy()))
     root.mainloop()

@@ -27,6 +27,23 @@ class PortTests(unittest.TestCase):
         self.assertNotIn(runtime.port, (0, self.port))
         self.assertEqual(runtime.server.server_address, ("127.0.0.1", runtime.port))
 
+    def test_tunnel_failure_releases_listener_and_can_retry(self):
+        runtime = AgentRuntime(0, token="fixture")
+        runtime.start()
+        runtime.process = object()
+        with patch("remotectl.agent.runtime.tunnel.stop_tunnel",
+                   side_effect=[OSError("injected"), None]) as stop:
+            with self.assertRaises(OSError):
+                runtime.stop()
+            self.assertIsNone(runtime.server)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", runtime.port))
+                probe.listen()
+            runtime.stop()
+            runtime.stop()
+            self.assertEqual(stop.call_count, 2)
+            self.assertIsNone(runtime.process)
+
     def test_no_fallback_by_default(self):
         for role, flag in [("api", "--api-token"), ("serve", "--token")]:
             errors = io.StringIO()

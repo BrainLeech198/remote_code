@@ -92,16 +92,21 @@ class AgentRuntime:
 
     def stop(self):
         self._stop_event.set()
-        if self.process is not None:
-            tunnel.stop_tunnel(self.process)
-            self.process = None
-            self._log("tunnel stopped")
-        if self.server is not None:
-            self.server.shutdown()
-            self.server.server_close()
-            self.server = None
-            self._log("agent stopped")
         self.url = None
+        try:
+            if self.process is not None:
+                tunnel.stop_tunnel(self.process)
+                self.process = None
+                self._log("tunnel stopped")
+        finally:
+            # A failed tunnel stop must never strand the local listener.
+            if self.server is not None:
+                try:
+                    self.server.shutdown()
+                finally:
+                    self.server.server_close()
+                    self.server = None
+                self._log("agent stopped")
         self._status("stopped")
 
     def is_running(self):

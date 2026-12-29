@@ -282,7 +282,13 @@ class AgentGUI:
     def stop(self):
         self.port_entry.configure(state="normal")
         if self.runtime is not None:
-            self.runtime.stop()
+            try:
+                self.runtime.stop()
+            except OSError:
+                self.url_var.set("")
+                self.status_var.set("停止未完成，请重试")
+                messagebox.showwarning("停止服务", "无法确认全部资源已关闭，请再次点击停止。", parent=self.root)
+                return False
             self.runtime = None
         self.url_var.set("")
         self.start_button.configure(state="normal")
@@ -290,7 +296,8 @@ class AgentGUI:
         self._refresh_pending()
 
     def on_close(self):
-        self.stop()
+        if self.stop() is False:
+            return False
         self.close()
         self.root.destroy()
 
@@ -310,7 +317,9 @@ class AgentGUI:
 
 
 def run_gui(args):
+    from ..branding import set_window_icon
     root = tk.Tk()
+    set_window_icon(root)
     app = AgentGUI(root, port=args.port, token=args.token, tunnel=args.tunnel)
     root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()

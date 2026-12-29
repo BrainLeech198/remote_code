@@ -32,7 +32,7 @@ A 调用 remote_list_sessions 核对目标，并显式传入 session_id。B 端�
 
 ## 安装包与版本
 
-[v0.5.0 预发布版](https://github.com/BrainLeech198/remote_code/releases/tag/v0.5.0) 包含 Windows x64 安装包与便携包，两者都附带 MCP，不附带 Codex。详见[更新日志](CHANGELOG.md)和[测试及已知问题](docs/TEST-0.5.0.md)。参见[版本与发布约定](docs/release-versioning.md)。
+[v0.5.1 预发布版](https://github.com/BrainLeech198/remote_code/releases/tag/v0.5.1) 包含 Windows x64 安装包与便携包，两者都附带 MCP，不附带 Codex。详见[更新日志](CHANGELOG.md)和[测试及已知问题](docs/TEST-0.5.1.md)。参见[版本与发布约定](docs/release-versioning.md)。
 
 ## 原有跨网络模式
 

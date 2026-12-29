@@ -52,17 +52,10 @@ class LocalControls:
 
     def run_tray(self):
         import pystray
-        from PIL import Image, ImageDraw
+        from .branding import tray_icons
 
-        def badge(color):
-            icon = Image.new("RGBA", (64, 64))
-            draw = ImageDraw.Draw(icon)
-            draw.rounded_rectangle((2, 5, 61, 49), radius=9, fill=color)
-            draw.rectangle((15, 53, 49, 58), fill=color)
-            draw.ellipse((22, 17, 42, 37), fill="white")
-            return icon
+        self.badges = tray_icons()
 
-        self.badges = [badge(c) for c in ("#2874bf", "#ce740b", "#c93340")]
         def ready(icon):
             icon.visible = True
             self.icon = icon

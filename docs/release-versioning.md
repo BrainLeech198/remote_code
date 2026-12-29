@@ -13,7 +13,8 @@
 
 为了让新安装包原位更新旧安装：
 
-- `AppId=BrainLeech198.RemoteCode` 是产品固定身份，不按版本更改；`AppName`、`DefaultDirName`、`PrivilegesRequired=lowest` 和安装架构也保持一致。Inno Setup 用相同 `AppId` 识别同一应用，并使用之前的安装目录作为默认目录。
+- 固定 `AppId=BrainLeech198.RemoteCode`。0.5.1 起使用 `PrivilegesRequired=admin` 和 x64 安装模式，默认目录为 `{autopf}\Remote Code`。当前安装脚本为 `Remote-Code-Setup.iss`，RC1 脚本仅作历史存档。
+- 0.5.0 及以前按用户安装，与新版安装范围不同。迁移时由原账号备份配置并卸载旧版，再安装新版，重新接入 Codex。新版之间验证原位升级。安装程序需要管理员权限，应用本身不要求提升权限。
 - 程序始终安装到 `{app}\RemoteCtl` 和 `{app}\RemoteCode-MCP`。安装时先删除这两个仅含程序文件的目录，再复制新 payload，避免旧版本遗留文件。用户数据、会话和配置不得写入这两个目录。
 - `AppVersion` 与 `OutputBaseFilename` 从 `remotectl/__init__.py` 的 `__version__` 传入，不手改 `.iss` 版本。首次安装与升级共用同一安装程序。
 - 发布前至少检查：从未安装状态安装；在旧版原目录上运行新版安装程序；确认桌面与开始菜单入口可启动、旧版本仅留一个卸载项、会话配置仍保留、卸载不会误删用户数据。
