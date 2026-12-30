@@ -71,7 +71,7 @@ def build_parser():
         "remotectl.controller.lan", fromlist=["run_gui"]).run_gui())
     app = subparsers.add_parser("desktop", help="打开统一桌面首页")
     app.set_defaults(func=lambda args: __import__(
-        "remotectl.lan_app", fromlist=["run_gui"]).run_gui())
+        "remotectl.ui.__main__", fromlist=["main"]).main([]))
     return parser
 
 

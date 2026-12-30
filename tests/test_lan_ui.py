@@ -208,8 +208,12 @@ class DesktopTests(unittest.TestCase):
         with patch.object(lan, "interfaces", return_value=[]):
             page = LanPage(root)
         page.frame.after_cancel(page.timer)
-        for name in ("first", "second"):
-            page.remember_session(SimpleNamespace(target=("10.0.0.2", 8765), session_name=name))
+        self.addCleanup(page.desk.close)
+        with patch.object(page.desk, "open_workspace") as workspace, patch.object(page.desk, "remember"):
+            for name in ("first", "second"):
+                page.remember_session(SimpleNamespace(target=("10.0.0.2", 8765), session_name=name,
+                                      controller=SimpleNamespace(granted_control=name == "second")))
+            workspace.assert_called_once_with()
         with patch("remotectl.lan_app.connect_codex") as connect, \
                 patch("remotectl.lan_app.simpledialog.askstring") as prompt, \
                 patch.object(Controller, "disconnect") as disconnect:

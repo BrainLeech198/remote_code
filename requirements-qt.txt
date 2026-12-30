@@ -1,0 +1,4 @@
+PySide6-Essentials==6.9.3
+av==19.1.0
+dxcam==0.3.0
+numpy==2.6.0

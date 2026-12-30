@@ -121,7 +121,7 @@ class LanPage:
         scopes = ttk.Frame(self.sharing)
         scopes.pack(fill="x", pady=(5, 0))
         self.scope_buttons = []
-        for label, value in (("仅状态", "status"), ("完全控制", "control"), ("观察", "observe"),
+        for label, value in (("仅状态", "status"), ("完全控制（含 AI 托管）", "control"), ("观察", "observe"),
                              ("桌面协作", "desktop"), ("自定义", "custom")):
             button = ttk.Radiobutton(scopes, text=label, value=value, variable=self.pairing_scope,
                                      state="disabled")
@@ -413,7 +413,9 @@ class LanPage:
         return messagebox.askyesno(
             "确认本次授权",
             f"核对码 {code} · {duration}\n允许 {names}。\n"
-            "Shell 能以当前账号访问项目以外的内容。键鼠操作也可能启动程序。\n"
+            + ("对方及其接入的 AI 可连续运行命令、读写当前账号可访问的文件，无需逐项批准。\n"
+               if "exec" in actions else "")
+            + "键鼠操作也可能启动程序。\n"
             "暂停只阻止新操作。断开连接不能保证停止硬件，请保留独立急停措施。")
 
     def toggle_pause(self):
@@ -909,6 +911,8 @@ class LanPage:
         self.reconnect_codex.configure(state="normal")
         if hasattr(dialog, "controller"):
             self.desk.remember(dialog.target)
+            if getattr(dialog.controller, "granted_control", False):
+                self.desk.open_workspace()
 
     def connect_selected(self):
         name = self.sessions.get(self.session_picker.get())

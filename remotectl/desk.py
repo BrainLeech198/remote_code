@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import queue
 import re
+import subprocess
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -222,6 +224,7 @@ class Desk:
         for label, callback in (("重新申请", self.reopen), ("收藏 / 取消", self.favorite),
                                 ("移除", self.forget), ("接入 Codex", page.connect_selected)):
             ttk.Button(row, text=label, command=callback).pack(side="left", padx=(0,5))
+        ttk.Button(row, text="实时桌面", command=self.qt_preview).pack(side="left")
         ttk.Button(row, text="断开所选会话", command=page.disconnect).pack(side="right")
         self.show_recent()
 
@@ -259,6 +262,34 @@ class Desk:
                 if address in self.page.prefs[key]:
                     self.page.prefs[key].remove(address)
         self.persist()
+
+    def open_workspace(self):
+        from importlib.util import find_spec
+        if find_spec("PySide6"):
+            self.qt_preview()
+        else:
+            self.page.tabs.select(self.preview.page)
+            self.preview.update()
+            self.preview.auto.set(True)
+            self.preview.capture()
+
+    def qt_preview(self):
+        from importlib.util import find_spec
+        from .core import mcp_sessions
+        name = self.page.sessions.get(self.page.session_picker.get())
+        if not name:
+            return messagebox.showinfo("Qt 预览", "请先选择已配对的会话")
+        if not find_spec("PySide6"):
+            return messagebox.showinfo("Qt 预览", "请先安装 requirements-qt.txt 中的依赖")
+        try:
+            ref, _ = mcp_sessions.bind(name)
+            command = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                command.extend(["-m", "remotectl.ui"])
+            subprocess.Popen([*command, "--session", name, ref.session_id],
+                             cwd=Path(__file__).resolve().parents[1])
+        except (OSError, ValueError, KeyError):
+            messagebox.showerror("Qt 预览", "无法打开会话，请检查配对和授权")
 
     def reopen(self):
         for address in self.recent.selection()[:1]:
