@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote Code · 局域网远程协作</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1130px;padding:0 5%;font:16px/1.75 system-ui,"Microsoft Yahei";color:#13203b;background:#f5f7fc}nav,section{display:flex;align-items:center;gap:24px;flex-wrap:wrap}nav{padding:26px 0;border-bottom:1px solid #dae1ee}nav strong{margin-right:auto;font-size:20px}a{color:#244ec7;text-underline-offset:5px}section{padding:7vh 0}article{flex:1 1 320px}h1{font-size:clamp(34px,4vw,52px);line-height:1.23;letter-spacing:-.04em;margin:16px 0}small{color:#3654a3;font-weight:600}p{color:#465678}img{width:100%;border-radius:12px;box-shadow:0 12px 40px #18285620}.cta{display:inline-block;background:#295bed;color:white;padding:12px 22px;border-radius:10px;text-decoration:none}aside{background:white;border:1px solid #dae1ee;border-radius:18px;padding:12px 4%;margin-bottom:40px}code{overflow-wrap:anywhere}summary{cursor:pointer;color:#244ec7}details{margin:20px 0}
+</style>
+<nav><strong>Remote Code</strong><a href="https://github.com/BrainLeech198/remote_code/blob/main/docs/QUICKSTART.md">使用指南</a><a href="https://github.com/BrainLeech198/remote_code">GitHub</a></nav>
+<main><section><article><small>WINDOWS x64　/　局域网协作</small>
+<h1>一起查看远程桌面<br>由你决定操作权限</h1>
+<p>在两台电脑上打开 Remote Code，核对六位配对码。被控端可随时暂停或撤销本次授权。需要 AI 协助时，再把已授权的会话接入 Codex。</p>
+<a class="cta" href="https://github.com/BrainLeech198/remote_code/releases">查看版本与下载 ↗</a>
+<p>请留意预发布标记。1.0 仍在开发中。</p></article>
+<article><img src="workspace.png" alt="Remote Code 远程工作区设计预览"><small>工作区设计预览 · 模拟数据</small></article></section>
+<aside><h2>安装与更新</h2>
+<p>首次安装请选择同一版本的 Setup.exe 和对应的 .sha256 文件。使用便携版时，请完整解压 ZIP。安装版升级前先结束共享、退出工作区并备份配置。</p>
+<details open><summary>如何核对下载文件？</summary><p>在下载目录打开 PowerShell，将下方文件名换成实际名称。确认输出与该版本校验文件中的 64 位摘要一致后再运行。</p><code>Get-FileHash -Algorithm SHA256 ".\Remote-Code-Setup-X.Y.Z.exe"</code></details>
+<details><summary>旧版本如何迁移？</summary><p>0.5.0 及更早版本按用户安装，请用原账号备份配置并卸载旧版，再安装新版并重新接入 Codex。0.5.1 起使用管理员安装，日常运行无需提升权限。</p></details><hr>
+<h2>本地校验下载文件</h2>
+<p>选择安装包或 ZIP，再选择从官方版本页下载的同名 .sha256 文件。文件只在浏览器内读取，不会上传。摘要一致仅说明文件与校验记录相符。</p>
+<form id="verify">
+<p><label>下载文件 <input type="file" required accept=".zip,.exe" id="packageFile"></label></p>
+<p><label>校验文件 <input type="file" required accept=".sha256" id="checksum"></label></p>
+<button class="cta" type="submit">核对 SHA-256</button>
+<p><output aria-live="polite"></output></p>
+</form>
+<script>
+const form = document.querySelector('#verify')
+const statusText = form.querySelector('output')
+let revision = 0
+form.onchange = () => { revision++; statusText.textContent = '' }
+form.onsubmit = async event => {
+  event.preventDefault()
+  const current = ++revision
+  const file = document.querySelector('#packageFile').files[0]
+  const record = document.querySelector('#checksum').files[0]
+  const show = text => { if (revision === current) statusText.textContent = text }
+  if (record.name !== file.name + '.sha256' || record.size > 1024)
+    return show('请选择对应版本的同名校验文件。')
+  if (!file.size || file.size > 512 * 1024 * 1024)
+    return show('文件为空或超过 512 MB，请使用上方 PowerShell 命令核对。')
+  try {
+    const parts = (await record.text()).trim().match(/^([a-f0-9]{64})  (.+)$/i)
+    if (!parts || parts[2] !== file.name) return show('校验记录格式或文件名不匹配。')
+    show('正在计算摘要…')
+    const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+    const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('')
+    show(hex === parts[1].toLowerCase() ? 'SHA-256 一致。' : '摘要不一致，请勿运行此文件。')
+  } catch { show('无法读取或计算摘要，请使用上方 PowerShell 命令。') }
+}
+</script></aside></main></html>
