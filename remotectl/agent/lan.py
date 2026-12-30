@@ -14,7 +14,7 @@ from ..core.metrics import Metrics
 from .app_status import probe
 from .command_check import CHECKS, run_check
 from .project_readonly import ProjectReadError, ProjectReadOnly
-from . import remote_control, audit, transfer, tasks
+from . import remote_control, audit, transfer, tasks, live
 from concurrent.futures import Future, TimeoutError
 
 
@@ -26,6 +26,8 @@ DURATIONS = {"15 分钟": 900, "30 分钟": 1800, "1 小时": 3600, "4 小时": 
 class Pairing:
     def __init__(self):
         self.lock = threading.RLock()
+        self.live = None
+        self.live_input = threading.Lock()
         self.journal = audit.Journal()
         self.audit_session = ""
         self.metrics = Metrics()
@@ -196,6 +198,8 @@ class Pairing:
             if not self.authorized(self.token) or self.claim_deadline is not None:
                 raise ValueError("没有有效会话")
             self.paused = paused
+            if paused:
+                self.live = None
             self.screen_frame = None
             self.event("权限变更", "暂停新操作" if paused else "恢复原有权限")
 
@@ -245,6 +249,7 @@ class Pairing:
             self.remote_control = False
             self.screen_frame = None
             self.actions = frozenset()
+            self.live = None
             self.cancel_commands()
 
     def visible(self):
@@ -333,7 +338,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise remote_control.RemoteControlError("paused")
             journal.change(ticket, "等待执行", **details)
             journal.change(ticket, "正在执行")
-            if self.path == "/lan/pair" and (not data or set(data) == {"display_name"}):
+            if self.path in ("/lan/live/video", "/lan/live/input"):
+                if not pairing.permits(supplied, "screen"):
+                    raise remote_control.RemoteControlError("unauthorized")
+                return live.serve(self, pairing, supplied, data, ticket)
+            if self.path == "/lan/live/quality":
+                result = live.configure(pairing, supplied, data)
+            elif self.path == "/lan/pair" and (not data or set(data) == {"display_name"}):
                 name = data.get("display_name")
                 if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= 64
                                          or not name.isprintable()):

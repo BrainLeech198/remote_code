@@ -20,12 +20,12 @@ class Metrics:
         with self.lock:
             self.active += 1
 
-    def leave(self, tx, rx, failed):
+    def transfer(self, tx, rx, failed=False, *, final=False):
         with self.lock:
-            self.active -= 1
+            self.active -= int(final)
             self.tx += tx
             self.rx += rx
-            self.requests += 1
+            self.requests += int(final)
             self.failed += int(failed)
             second = int(self.clock())
             if not self.buckets or self.buckets[-1][0] != second:
@@ -34,6 +34,9 @@ class Metrics:
             bucket[1] += tx
             bucket[2] += rx
             bucket[3] += int(failed)
+
+    def leave(self, tx, rx, failed):
+        self.transfer(tx, rx, failed, final=True)
 
     def beat(self, ms, peer=None):
         with self.lock:

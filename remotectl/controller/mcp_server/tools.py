@@ -101,6 +101,7 @@ def desktop_control_tools():
         types.Tool(
             name="remote_exec",
             description=("在 B 端本次已由本机批准的连续远程操作会话中运行 PowerShell 命令。"
+                         "当前目标已授权 Shell 时可直接指定 cwd 和 command，无需登记项目任务或追加项目只读授权。"
                          "返回 stdout、stderr、退出码和超时状态；B 可随时停止授权。"
                          "不要用它触发归位、转电机或烧录流程，这些操作须在一体机现场确认。"),
             inputSchema={"type": "object", "properties": {

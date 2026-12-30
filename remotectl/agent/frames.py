@@ -54,7 +54,7 @@ def displays():
     return sorted(entries, key=lambda d: (not d["primary"],d["display_id"]))
 
 
-def capture(data):
+def capture(data, *, binary=False):
     from PIL import ImageGrab, Image
     with physical():
         monitors = displays()
@@ -86,9 +86,11 @@ def capture(data):
         if cap and image.width>cap:
             image = image.resize((cap,max(1,round(h*cap/w))),Image.Resampling.LANCZOS)
         out = io.BytesIO()
-        image.convert("RGB").save(out, "JPEG", quality=quality)
+        (image if image.mode == "RGB" else image.convert("RGB")).save(out, "JPEG", quality=quality)
         if out.tell()>5*1024**2:
             raise ValueError("response_too_large")
+        if binary:
+            return monitors, cursor, out.getvalue()
         frame = secrets.token_urlsafe(18)
         return dict(frame=frame, frame_id=frame, at=time.monotonic(), captured_at=captured,
                     display_id=target, scale_factor=display["scale_factor"], cursor=cursor,
