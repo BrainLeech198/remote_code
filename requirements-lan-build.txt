@@ -1,4 +1,5 @@
 -r requirements-lan.txt
+-r requirements-qt.txt
 pyinstaller==6.16.0
 pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5
