@@ -1,5 +1,7 @@
 # Remote Code
 
+[Windows 版本下载](https://github.com/BrainLeech198/remote_code/releases) · [Qt 快速开始](docs/QUICKSTART.md) · [0.6.0 测试范围](docs/TEST-0.6.0.md)
+
 面向 AI 编程助手的远程项目协作与应用维护工具。产品名从本轮起使用 **Remote Code**。现有试用包、窗口和 Python 入口仍使用旧标识 `RemoteCtl.exe`、`remotectl`，便于复现历史版本。见[开发路线](docs/ROADMAP.md)。
 
 Windows 双端包包含桌面端与独立的 MCP EXE。连接和 Codex 配置见[双端快速开始](docs/QUICKSTART.md)。

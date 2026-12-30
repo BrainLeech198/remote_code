@@ -39,7 +39,7 @@ def check():
         def exercise():
             win = QGuiApplication.topLevelWindows()[0]
             win.setProperty("control", True)
-            QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, win.geometry().center())
+            QTest.mouseClick(win, Qt.LeftButton, Qt.NoModifier, win.contentItem().boundingRect().center().toPoint())
             for kind in (QEvent.KeyPress, QEvent.KeyRelease):
                 QGuiApplication.sendEvent(win, QKeyEvent(kind, Qt.Key_A, Qt.NoModifier, 30, 65, 0))
         QTimer.singleShot(900, exercise)

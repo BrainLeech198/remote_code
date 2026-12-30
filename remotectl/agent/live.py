@@ -9,7 +9,7 @@ from . import frames
 
 REQUIRED = {"screen", "click", "drag", "scroll", "key", "type"}
 BUTTONS = {1: (2, 4), 2: (8, 16), 4: (32, 64)}
-MODES = {"smooth": (1280, 60), "balanced": (1920, 80), "text": (0, 93)}
+MODES = {"auto": (1920, 80), "smooth": (1280, 60), "balanced": (1920, 80), "text": (0, 93)}
 
 
 def configure(pair, token, data):
@@ -19,6 +19,23 @@ def configure(pair, token, data):
             raise ValueError()
         pair.live_mode = data["mode"]
         return {"mode": pair.live_mode}
+
+
+class Adaptive:
+    """Require sustained backpressure and recover more slowly than we degrade."""
+    levels = ((1920, 80, 60), (1280, 66, 30), (960, 52, 15))
+
+    def __init__(self):
+        self.level = self.slow = self.fast = 0
+
+    def sample(self, seconds):
+        budget = 1 / self.levels[self.level][2]
+        self.slow = self.slow + 1 if seconds > budget * .8 else 0
+        self.fast = self.fast + 1 if seconds < budget * .2 else 0
+        if self.slow >= 5 or self.fast >= 120:
+            self.level = min(2, self.level + 1) if self.slow else max(0, self.level - 1)
+            self.slow = self.fast = 0
+        return self.levels[self.level]
 
 
 class Inputs:
@@ -68,7 +85,7 @@ class Inputs:
             raise ValueError()
 
 
-def start(h):
+def start(h, display=None):
     h.close_connection = True
     h.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     h.connection.settimeout(2)
@@ -76,11 +93,13 @@ def start(h):
     h.send_response(200)
     h.send_header("Content-Type", "application/x-remote-code-v1")
     h.send_header("Connection", "close")
+    if display:
+        h.send_header("X-Remote-Display", display)
     h.end_headers()
 
 
 def video(h, pair, token, data):
-    if data.get("h264") is True:
+    if data.get("h264") is True and "display_id" not in data:
         from .accelerated import Capture
         source = Capture()
         try:
@@ -95,38 +114,55 @@ def stream(h, pair, token, data, grab):
     if type(fps) is not int or fps not in (15, 30, 60):
         raise ValueError()
     options = dict(action="capture", max_width=1920, quality=80)
+    import re
+    display = data.get("display_id")
+    if display is not None:
+        if not isinstance(display, str) or not re.fullmatch("[A-Za-z0-9_-]{1,32}", display):
+            raise ValueError()
+        options["display_id"] = display
+    adaptive = Adaptive()
+    limit = fps
     started = time.monotonic()
     layout, cursor, raw = grab(options)
+    selected = layout[0] if display is None else next(d for d in layout if d["display_id"] == display)
     ident = secrets.token_hex(16)
     with pair.lock:
         if not pair.permits(token, "screen"):
             raise ValueError()
-        pair.live = (ident, layout)
+        pair.live = (ident, layout, selected)
         pair.live_mode = "balanced"
         pair.live_at = time.monotonic()
         allowed = REQUIRED <= pair.actions
     try:
-        start(h)
+        start(h, display)
         h.wfile.write(ident.encode() + bytes([allowed]))
         while True:
             with pair.lock:
-                if not pair.permits(token, "screen") or pair.live != (ident, layout):
+                if not pair.permits(token, "screen") or pair.live != (ident, layout, selected):
                     break
             x, y = (-1, -1) if not cursor else (
-                cursor[0]*65535//max(1,layout[0]["width"]-1),
-                cursor[1]*65535//max(1,layout[0]["height"]-1))
+                cursor[0]*65535//max(1,selected["width"]-1),
+                cursor[1]*65535//max(1,selected["height"]-1))
+            sending = time.monotonic()
             h.wfile.write(struct.pack("!Iii", len(raw), x, y) + raw)
+            send_time = time.monotonic() - sending
             with pair.lock:
                 if pair.live and pair.live[0] == ident:
                     pair.live_at = time.monotonic()
             h.metrics.transfer(12 + len(raw), 0)
             h.live_bytes += 12 + len(raw)
-            time.sleep(max(0, started + 1/fps - time.monotonic()))
+            time.sleep(max(0, started + 1/limit - time.monotonic()))
             started = time.monotonic()
             with pair.lock:
                 if not pair.permits(token, "screen") or not pair.live or pair.live[0] != ident:
                     break
-                options["max_width"], options["quality"] = MODES[pair.live_mode]
+                if pair.live_mode == "auto":
+                    width, quality, cap = adaptive.sample(send_time)
+                    options.update(max_width=width, quality=quality)
+                    limit = min(fps, cap)
+                else:
+                    limit = fps
+                    options["max_width"], options["quality"] = MODES[pair.live_mode]
             current, cursor, raw = grab(options)
             if current != layout:
                 break
@@ -160,7 +196,7 @@ def inputs(h, pair, token, data):
                                 or not pair.permits(token, "screen")
                                 or not REQUIRED <= pair.actions or frames.displays() != lease[1]):
                             break
-                        state.dispatch(lease[1][0], *event)
+                        state.dispatch(lease[2], *event)
                     h.wfile.write(b"1")
                     h.sent += 1
         finally:

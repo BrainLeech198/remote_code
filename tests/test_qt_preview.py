@@ -37,3 +37,31 @@ class PreviewTests(unittest.TestCase):
             self.view.pointer(.5, .5, 0)
             submit.assert_not_called()
             self.view.parent_window.setProperty.assert_called_once()
+
+class HomeUpdateTests(unittest.TestCase):
+    def test_update_interlocks(self):
+        from remotectl.ui import home
+        for scenario in ("cancel", "sharing", "connecting", "launch_failed"):
+            with self.subTest(scenario=scenario):
+                page = home.Home()
+                self.addCleanup(page.close)
+                page.submit = lambda work, callback: callback(work())
+                update = Mock()
+                def download(*args):
+                    if scenario == "cancel":
+                        page.cancelUpdate()
+                    if scenario == "sharing":
+                        page.sessions["test"] = "active"
+                    return update
+                def confirm(title, text):
+                    if title == "安装更新" and scenario == "connecting":
+                        page.busy = True
+                    return True
+                with patch.object(home, "ask", side_effect=confirm), patch.multiple(
+                    home.updater, latest_release=lambda: ("1.0.0", {}),
+                    windows_install_dir=lambda: "test", download_windows_update=download
+                ), patch.object(home.updater, "launch_windows_update", side_effect=OSError) as launch:
+                    page.updateCheck()
+                    self.assertEqual(launch.call_count, int(scenario == "launch_failed"))
+                    update.discard.assert_called_once()
+                    self.assertFalse(page.updating)

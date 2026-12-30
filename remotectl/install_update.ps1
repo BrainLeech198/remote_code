@@ -15,7 +15,7 @@ try {
         throw '安装包校验失败。'
     }
 
-    $arguments = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /CLOSEAPPLICATIONS /LOG /DIR=`"$installDir`""
+    $arguments = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010 /NOCLOSEAPPLICATIONS /LOG /DIR=`"$installDir`""
     $setup = Start-Process -FilePath $installer -ArgumentList $arguments -WorkingDirectory (Split-Path -LiteralPath $updateDir) -WindowStyle Hidden -Verb RunAs -Wait -PassThru
     if ($setup.ExitCode -eq 3010) {
         $message = '更新已安装。请重新启动 Windows 完成更新。'

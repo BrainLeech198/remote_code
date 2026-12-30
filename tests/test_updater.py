@@ -38,3 +38,22 @@ class UpdaterTests(TestCase):
                         with self.assertRaises(ValueError):
                             updater.download_windows_update(*args)
                     self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_unknown_install_never_launches(self):
+        with patch.object(updater, "windows_install_dir", return_value=None), patch.object(updater.subprocess, "Popen") as launch:
+            with self.assertRaises(ValueError):
+                updater.launch_windows_update(updater.DownloadedUpdate(Path("test.exe"), "0"*64))
+            launch.assert_not_called()
+
+    def test_cancel_removes_staged_files(self):
+        version = "1.2.3"
+        name = f"Remote-Code-Setup-{version}.exe"
+        url = f"https://github.com/{updater.GITHUB_REPOSITORY}/releases/download/v{version}/{name}"
+        asset = dict(name=name, browser_download_url=url, state="uploaded", size=3,
+                     digest="sha256:"+hashlib.sha256(b"abc").hexdigest())
+        stop = threading.Event()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tempfile, "gettempdir", return_value=tmp):
+            with patch.object(updater, "open_github", return_value=io.BytesIO(b"abc")):
+                with self.assertRaises(InterruptedError):
+                    updater.download_windows_update(version, {"assets":[asset]}, Path(tmp)/"app", stop, lambda n: stop.set())
+            self.assertFalse(list(Path(tmp).iterdir()))

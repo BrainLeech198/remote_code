@@ -241,6 +241,17 @@ class Pairing:
             self.claim_deadline = None
             self.pending.clear()
 
+    def restrict_to_view(self, token):
+        """Narrow this exact session; resuming cannot restore removed capabilities."""
+        with self.lock:
+            if not self.authorized(token) or self.claim_deadline or "screen" not in self.actions:
+                raise ValueError("会话已变化")
+            self.actions = frozenset({"screen"})
+            self.screen_frame = None
+            self.share_folder(None)
+            self.cancel_commands()
+            self.event("权限变更", "仅保留屏幕观看，已请求停止受管任务")
+
     def stop_remote_control(self):
         """Revoke desktop tools immediately while keeping the health session alive."""
         with self.lock:
@@ -637,6 +648,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # Allow bursts of short transfer connections alongside input and health probes.
+    request_queue_size = 32
     daemon_threads = True
     allow_reuse_address = False
 

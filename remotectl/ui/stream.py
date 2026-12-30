@@ -7,12 +7,21 @@ import threading
 import time
 
 from PIL import Image
-from PySide6.QtCore import QEvent, QObject, Signal, Slot, QTimer
+from PySide6.QtCore import QEvent, QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from ..controller.live import Queue, channel, frames
 from ..core import lan, mcp_sessions
+
+
+def qt_frame(frame):
+    if frame.width * frame.height > 40000000:
+        raise ValueError("frame too large")
+    pixels = frame.reformat(format="bgra")
+    plane = pixels.planes[0]
+    return QImage(memoryview(plane), pixels.width, pixels.height,
+                  plane.line_size, QImage.Format_RGB32).copy()
 
 
 class Surface(QQuickImageProvider):
@@ -27,6 +36,8 @@ class Surface(QQuickImageProvider):
 
 
 class Stream(QObject):
+    stats = Signal(float, float, int, float)
+    frameAvailable = Signal()
     fallback = Signal()
     disconnected = Signal()
     inputReady = Signal(bool)
@@ -38,14 +49,14 @@ class Stream(QObject):
     def __init__(self, ref):
         super().__init__()
         self.ref = ref
-        self.ident = None
+        self.ident = self.display = None
+        self.skipped = self.decode_ms = 0
         self.surface = Surface()
         self.events = Queue()
         self.pending = None
         self.lock = threading.Lock()
         self.done = threading.Event()
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.present)
+        self.frameAvailable.connect(self.present, Qt.QueuedConnection)
         self.count = self.index = 0
         self.received = 0
         self.status = "实时画面"
@@ -63,7 +74,6 @@ class Stream(QObject):
         return False
 
     def start(self):
-        self.timer.start(8)
         threading.Thread(target=self.receive, daemon=True).start()
 
     @Slot()
@@ -105,8 +115,9 @@ class Stream(QObject):
         threading.Thread(target=change, daemon=True).start()
 
     def stop(self):
-        self.timer.stop()
         self.done.set()
+        with self.lock:
+            self.pending = None
         self.events.stop()
         self.surface.image = QImage()
 
@@ -120,8 +131,17 @@ class Stream(QObject):
                 decoder.thread_count = 1
             except Exception:
                 decoder = None
+            try:
+                jpeg_decoder = av.CodecContext.create("mjpeg", "r") if decoder else None
+            except Exception:
+                jpeg_decoder = None
             self.codec = "JPEG"
-            with channel(record, "video", {"fps": 60, "h264": decoder is not None}) as (_, response):
+            request = {"fps": 60, "h264": decoder is not None and not self.display}
+            if self.display:
+                request["display_id"] = self.display
+            with channel(record, "video", request) as (_, response):
+                if self.display and response.getheader("X-Remote-Display") != self.display:
+                    raise ValueError("display not confirmed")
                 ident = response.read(32).decode("ascii")
                 self.ident = ident
                 allow = response.read(1) == b"\x01"
@@ -133,25 +153,38 @@ class Stream(QObject):
                     if time.monotonic() - checked >= .5:
                         lan.load_record(self.ref)
                         checked = time.monotonic()
+                    decode_start = time.monotonic()
                     if decoder and raw.startswith(b"\x00\x00"):
                         decoded = decoder.decode(av.Packet(raw))
                         if not decoded:
                             continue
-                        pixels = decoded[-1].to_ndarray(format="bgra")
-                        image = QImage(pixels.data, pixels.shape[1], pixels.shape[0],
-                                       pixels.strides[0], QImage.Format_RGB32).copy()
+                        image = qt_frame(decoded[-1])
                         self.codec = "H.264"
                     else:
                         with Image.open(BytesIO(raw), formats=["JPEG"]) as jpeg:
                             if jpeg.width * jpeg.height > 40000000:
                                 raise ValueError()
-                        image = QImage.fromData(raw, "JPEG")
+                        if jpeg_decoder:
+                            try:
+                                image = qt_frame(jpeg_decoder.decode(av.Packet(raw))[-1])
+                            except (av.FFmpegError, IndexError):
+                                jpeg_decoder = None
+                        if not jpeg_decoder:
+                            image = QImage.fromData(raw, "JPEG")
                         self.codec = "JPEG"
                     if image.isNull():
                         raise ValueError()
                     with self.lock:
                         self.received += len(raw) + 12
+                        self.decode_ms += (time.monotonic() - decode_start) * 1000
+                        self.skipped += int(self.pending is not None)
+                        if self.done.is_set():
+                            return
+                        # Coalesce frames until the UI consumes the latest image.
+                        notify = self.pending is None
                         self.pending = (image, x, y)
+                    if notify:
+                        self.frameAvailable.emit()
                     if allow:
                         threading.Thread(target=self.send, args=(ident,), daemon=True).start()
                         allow = False
@@ -187,6 +220,10 @@ class Stream(QObject):
         if elapsed >= 1:
             with self.lock:
                 received, self.received = self.received, 0
+                skipped, self.skipped = self.skipped, 0
+                decode_ms, self.decode_ms = self.decode_ms, 0
+            self.stats.emit(self.count / elapsed, received * 8 / elapsed / 1e6,
+                            skipped, decode_ms / max(1, self.count + skipped))
             self.status = (f"{self.codec}    {image.width()} × {image.height()}    {self.count/elapsed:.1f} FPS · 界面更新"
                            f"     ↓ {received * 8 / elapsed / 1e6:.1f} Mbps")
             self.count = 0

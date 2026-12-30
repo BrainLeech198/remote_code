@@ -89,3 +89,29 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.call("task_status", task_id=self.ident)["state"], "cancelled")
         self.assertFalse(pair.active_commands)
         self.assertEqual(status(self.record | {"expires":pair.expires})["metrics"]["active_tasks"], 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell fixture")
+    def test_diagnose_fix_and_revoke(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project/"startup.log").write_text("startup failed: mode=broken", encoding="ascii")
+            (project/"mode.txt").write_text("broken", encoding="ascii")
+            result = self.call("exec", cwd=tmp, command="Get-Content -LiteralPath ./startup.log")
+            self.assertIn("mode=broken", result["stdout"])
+            self.ident = "b"*24
+            result = self.call("exec", cwd=tmp, command="Set-Content -LiteralPath ./mode.txt -Value ready -Encoding ascii")
+            self.assertEqual(result["exit_code"], 0)
+            self.ident = "c"*24
+            result = self.call("exec", cwd=tmp, command="if ((Get-Content ./mode.txt) -ne 'ready') {exit 1}")
+            self.assertEqual(result["exit_code"], 0)
+            pair = self.server.pairing
+            pair.restrict_to_view(self.record["token"])
+            self.ident = "d"*24
+            with self.assertRaises(lan.LanRequestError):
+                self.call("exec", cwd=tmp, command="Set-Content ./mode.txt denied")
+            self.assertEqual((project/"mode.txt").read_text().strip(), "ready")
+            pair.revoke()
+            with self.assertRaises(lan.LanRequestError):
+                self.call("list_tasks")

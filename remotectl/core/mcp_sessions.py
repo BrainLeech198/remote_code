@@ -49,6 +49,29 @@ def enroll(ref):
         temp.unlink(missing_ok=True)
 
 
+def mark_checked(ident):
+    """UI receipt only. Never consult this marker to grant or restore access."""
+    if not isinstance(ident, str) or not re.fullmatch("[0-9a-f]{64}", ident):
+        return
+    root = directory()
+    if (root / (ident + ".ref")).is_file():
+        (root / (ident + ".checked")).touch()
+
+
+def recently_checked(ref, since):
+    if not re.fullmatch("[0-9a-f]{64}", ref.session_id):
+        return False
+    try:
+        marker = directory() / (ref.session_id + ".checked")
+        stamp = marker.stat().st_mtime
+        if not since <= stamp <= time.time() or time.time() - stamp > 60:
+            return False
+        current, _ = resolve(ref.session_id)
+        return str(current) == str(ref)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def reference(ident):
     if not isinstance(ident, str) or not re.fullmatch("[0-9a-f]{64}", ident):
         raise ValueError("无效的会话编号")

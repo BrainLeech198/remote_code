@@ -150,13 +150,16 @@ def launch_windows_update(update: DownloadedUpdate) -> None:
     """Start the detached installer runner outside the application directory."""
     import ctypes
 
+    directory = windows_install_dir()
+    if directory is None:
+        raise ValueError("无法确认 Remote Code 安装目录")
     script = Path(__file__).with_name("install_update.ps1").read_text(encoding="utf-8")
     command = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     env = os.environ | {
         "REMOTE_CODE_UPDATE_INSTALLER": str(update.installer),
         "REMOTE_CODE_UPDATE_SHA256": update.sha256,
-        "REMOTE_CODE_UPDATE_DIR": str(Path(sys.executable).resolve().parents[1]),
+        "REMOTE_CODE_UPDATE_DIR": str(directory),
         # One-directory build: never wait on the parent shell.
         "REMOTE_CODE_UPDATE_PIDS": str(os.getpid()),
     }

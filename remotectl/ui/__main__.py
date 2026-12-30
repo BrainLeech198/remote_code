@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal, Slot, QTimer
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtWidgets import QApplication
 from .home import Home
+from .tools import Tools
 from PySide6.QtQml import QQmlApplicationEngine
 
 from ..controller.frame_client import fetch
@@ -85,6 +86,10 @@ def main(argv=None):
     mode.add_argument("--render", type=Path)
     mode.add_argument("--session", nargs=2)
     mode.add_argument("--classic", action="store_true")
+    parser.add_argument("--diagnose", action="store_true")
+    parser.add_argument("--display")
+    parser.add_argument("--preview-size", choices=["1280x720", "1920x1080"], default="1280x720")
+    parser.add_argument("--preview-scale", choices=["1", "1.5", "2"], default="1")
     args = parser.parse_args(argv)
     if args.classic:
         from ..lan_app import run_gui
@@ -93,7 +98,7 @@ def main(argv=None):
     target = ""
     if args.render:
         os.environ.update(QT_QPA_PLATFORM="offscreen", QSG_RHI_BACKEND="software",
-                          QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
+                          QT_QUICK_BACKEND="software", QT_SCALE_FACTOR=args.preview_scale)
     elif args.session:
         ref = mcp_sessions.BoundSession(*args.session)
         record = lan.load_record(ref)
@@ -107,19 +112,25 @@ def main(argv=None):
     engine = QQmlApplicationEngine()
     backend = Preview(ref)
     stream = Stream(ref)
+    stream.display = args.display
+    tools = Tools(ref)
     engine.addImageProvider("desktop", stream.surface)
     ctx = engine.rootContext()
+    ctx.setContextProperty("tools", tools)
     ctx.setContextProperty("home", home)
     ctx.setContextProperty("live", stream)
     ctx.setContextProperty("backend", backend)
     ctx.setContextProperty("initialPage", 0 if args.render else (-1 if ref else -2))
     ctx.setContextProperty("targetName", target)
+    ctx.setContextProperty("diagnosis", bool(ref and args.diagnose))
     engine.load(str(Path(__file__).with_name("Main.qml")))
     if not engine.rootObjects():
         return 1
     win = engine.rootObjects()[0]
     backend.parent_window = win
+    tools.switch.connect(app.quit)
     if args.render:
+        win.resize(*map(int, args.preview_size.split("x")))
         args.render.mkdir(exist_ok=True, parents=True)
         for i, name in enumerate(("home", "workspace", "permission")):
             win.setProperty("page", i)
@@ -129,6 +140,7 @@ def main(argv=None):
                 return 2
         return 0
     if not ref:
+        home.attach(win)
         home.start()
         try:
             return app.exec()
@@ -137,6 +149,9 @@ def main(argv=None):
 
     def fallback():
         stream.stop()
+        if args.display:
+            backend.frame.emit("", "对端未确认所选显示器，请重新连接主屏")
+            return
         win.setProperty("legacy", True)
         backend.capture()
 
@@ -147,11 +162,13 @@ def main(argv=None):
     stream.fallback.connect(fallback)
     stream.disconnected.connect(ended)
     win.installEventFilter(stream)
-    stream.start()
+    if not args.diagnose:
+        stream.start()
     try:
         return app.exec()
     finally:
         stream.stop()
+        tools.close()
         backend.timer.stop()
         backend.pool.shutdown(wait=False, cancel_futures=True)
 

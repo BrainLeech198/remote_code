@@ -159,7 +159,13 @@ async def call(name, arguments, explicit_null):
         if name in CHECK:
             if args:
                 return result(code="INVALID_ARGUMENT")
-            return result(await asyncio.to_thread(status, record))
+            checked = await asyncio.to_thread(status, record)
+            if name == "remote_connection_status" and not checked["paused"] and checked["remaining_seconds"] > 0:
+                try:
+                    await asyncio.to_thread(mcp_sessions.mark_checked, ident)
+                except OSError:
+                    pass
+            return result(checked)
     except FileNotFoundError:
         return result(code="SESSION_NOT_FOUND")
     except (lan.LanRequestError, TransferError) as exc:

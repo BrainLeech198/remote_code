@@ -72,3 +72,35 @@ class LiveTests(unittest.TestCase):
         for kind in (3, 3, 4, 3, 3, 5):
             q.put(kind)
         self.assertEqual([e[0] for e in q.items], [3, 4, 3, 5])
+
+    def test_secondary_display_lease(self):
+        layout = [dict(x=0, y=0, width=1920, height=1080, display_id="A"),
+                  dict(x=-1280, y=-50, width=1280, height=720, display_id="B")]
+        live.frames.displays.return_value = layout
+        live.frames.capture.return_value = (layout, [1279,719], b"jpeg")
+        with channel(self.record, "video", {"display_id":"B"}) as (_, video):
+            self.assertEqual(video.getheader("X-Remote-Display"), "B")
+            ident = video.read(32).decode()
+            self.assertEqual(video.read(1), b"\x01")
+            self.assertEqual(next(frames(video)), (b"jpeg", 65535, 65535))
+            with channel(self.record, "input", {"stream":ident}) as (sock, reply):
+                sock.sendall(struct.pack("!BhHH", 3, 0, 0, 0))
+                self.assertEqual(reply.read(1), b"1")
+                self.state.user.SetCursorPos.assert_called_once_with(-1280, -50)
+                with channel(self.record, "video", {}) as (_, replacement):
+                    self.assertNotEqual(replacement.read(32).decode(), ident)
+                    sock.sendall(struct.pack("!BhHH", 3, 0, 65535, 65535))
+                    self.assertFalse(reply.read(1))
+                    self.assertEqual(self.state.user.SetCursorPos.call_count, 1)
+
+    def test_auto_hysteresis(self):
+        controller = live.Adaptive()
+        for _ in range(4):
+            self.assertEqual(controller.sample(.1), (1920, 80, 60))
+        self.assertEqual(controller.sample(.1), (1280, 66, 30))
+        for _ in range(5):
+            controller.sample(.1)
+        self.assertEqual(controller.level, 2)
+        for _ in range(119):
+            self.assertEqual(controller.sample(.001), (960, 52, 15))
+        self.assertEqual(controller.sample(.001), (1280, 66, 30))
